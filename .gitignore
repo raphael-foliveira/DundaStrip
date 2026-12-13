@@ -1,0 +1,9 @@
+/build*/
+/vst3sdk/
+/.vs/
+/out/
+*.user
+*.suo
+*.pdb
+*.vst3
+*.zip

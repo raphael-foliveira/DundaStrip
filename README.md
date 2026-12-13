@@ -1,0 +1,94 @@
+# DundaStrip
+
+**A reorderable channel strip by DundasDSP for Windows x64 VST3 hosts.**
+
+[Download the Windows VST3](https://github.com/raphael-foliveira/DundaStrip/releases/latest) · [Installation](#installation) · [Controls](#graph-and-controls) · [Build from source](#rebuild-and-verify)
+
+Drag the high-pass filter, low-pass filter, two six-band EQs, Drive, and compressor into any of 720 orders. Input gain stays first and the output clipper stays last. Link individual EQ bands with opposite gains to shape which frequencies hit the saturator, or unlink them to tune the return curve independently.
+
+![A linked bell on EQ A and its inverse on EQ B, with the high-pass, line drive and compressor enabled](Example.png)
+
+## First listen
+
+On a drum loop, turn on **Drive** with the power switch. Leave **Line** selected and try 9 to 15 dB of drive. In **EQ A**, select point 3 and click **Inverse**. Drag it up around the body of the kick or the crack of the snare. The dashed curve shows the opposite gain in EQ B. Toggle Drive off and back on to hear what the pair is doing. At static settings with only linear stages in between, the two linked filters cancel. With Drive between them, the boosted range hits the saturator harder, and the second EQ shapes the resulting harmonics.
+
+Try dragging **Comp** to the left of EQ A, then between EQ A and Drive. In the second position, the boost also influences the compressor's detector. For asymmetric shaping, click **Linked** to unlink the selected pair and change only the return EQ. The editor keeps the current curve when unlinking.
+
+## Signal flow
+
+- Drag any middle tile to another position. Release to apply the preview. The small power icons bypass individual stages. Clicking an EQ tile also opens its graph.
+- Input gain and the final clipper keep their positions. The knob in the Input tile spans ±24 dB. The fixed output trim stays active when the clipper alone is off. The top-right power icon toggles the entire strip. Mint means active and amber means bypassed.
+- High-pass and low-pass move independently. The number above each knob selects 6, 12, 18 or 24 dB/octave. Each Butterworth filter has a −3 dB corner. Dotted blue shows the combined cut response even if the filters occupy different positions.
+- New instances have both EQs flat and the final hard clipper at 0 dBFS. The high-pass starts at 20 Hz and the low-pass at 22 kHz. Both filters, Drive, and Comp start off. Input and output trims start at unity. At low sample rates the actual filter corner is capped at 47% of the sample rate.
+- IN and OUT show sample peaks in dBFS after the respective trims. GR and CLIP show attenuation in dB. Positive output trim can exceed the clip threshold. This is a sample clipper, with no true-peak guarantee.
+
+## Graph and controls
+
+Each EQ has six band slots with ±24 dB of gain per band. Slots 1, 3 and 5 are enabled at zero gain initially. Select any slot with its numbered button and use the adjacent power switch. The solid line is the selected EQ, the dashed line is the other EQ. The points show individual settings, so they can sit away from the total curve.
+
+| Gesture | Result |
+| --- | --- |
+| Drag a point | Frequency horizontally, gain vertically |
+| Press or release Ctrl during a drag | Hold Ctrl for vertical Q changes, release it for gain. Frequency remains horizontal and the mouse can stay down |
+| Wheel on a point / Ctrl-wheel | Q / gain |
+| Hold Shift | Fine adjustment |
+| Hold Alt while starting a point drag | Lock to the first axis moved |
+| Alt-click / Ctrl+Alt-click a point | Bypass the band / cycle bell and shelf shapes |
+| Right-click a point or use Delete | Disable that band. Its numbered slot retains the settings |
+| Click or click-drag empty graph space | Use the first disabled slot. Below 50 Hz creates a low shelf, above 10 kHz a high shelf, and the rest creates a bell. Moving it later preserves its shape |
+| Double-click a point | Type frequency, then Tab through gain and Q |
+| Drag a knob or a numeric readout vertically | Adjust its value |
+| Ctrl-click a knob or numeric readout | Reset it to its default |
+| Double-click or right-click a numeric control | Type a value, e.g. 2k for 2000 Hz. Enter applies, Esc cancels |
+
+A linked pair shares frequency, shape, Q and band power with equal and opposite gains. **Inverse** uses the selected side as the source when both bands are enabled. Linking replaces the other side's settings. Edits from either graph work. While linked, automate EQ A in the DAW. EQ B follows it and ignores its own band automation until unlinked. Module power remains independent.
+
+## Analyzer and metering
+
+**Analyzer** shows the stereo spectrum under the EQ curves. **In** reads the signal after input gain. **Out** reads the final output after trim and is selected when the editor opens. **Off** hides the spectrum and stops analysis. The display uses an 8192-sample Hann window and combines left and right power so opposite polarities remain visible. The blue fill spans −96 to 0 dBFS from bottom to top. The numbered vertical axis on the left refers to EQ gain.
+
+The **Drive GR** meter measures how many dB the waveshaper removes at the strongest point of attenuation on either channel. It includes Mix and excludes Trim, DC removal and the expanding half-cycle of Tube. The bar covers 18 dB and the number continues above that. The light holds peaks for 160 ms so you can spot brief transients. Neither measures perceived loudness.
+
+| Drive light | Attenuation |
+| --- | --- |
+| Dark | Below 0.01 dB |
+| Green | 0.01 to under 1 dB |
+| Yellow | 1 to under 3 dB |
+| Amber | 3 to under 6 dB |
+| Red | 6 dB or more |
+
+## Processing
+
+- **Line** has a symmetric, rounded overload curve. **Tube** uses an asymmetric curve that generates even harmonics, with a DC servo. These are original transfer functions inspired by line and tube stages. Neither models a specific hardware unit.
+- **Soft** and **Hard** use PeakShifter's quadratic knee and hard ceiling. Drive is gain compensated. In either clipping mode, +12 dB Drive corresponds to a −12 dB threshold before Mix and Trim. Mix blends the delayed dry and processed paths. Trim applies to the blend.
+- **Comp** uses a stereo-linked feed-forward peak detector, a variable soft knee and exponential attack and release on gain reduction in dB. The manual **Makeup** knob spans −12 to +24 dB after compression. It starts at 0 dB and follows the compressor when moved or bypassed. GR reports reduction before makeup.
+- For **∞:1**, turn Ratio fully clockwise or double-click and type `inf`. With the knee at zero and makeup at unity, sustained peaks above threshold settle at the threshold. Attack and release still work. There is no lookahead, so fast transients can pass. Use the output clipper if you need a strict sample ceiling.
+- The two **Oversampling** menus in the header control both Drive and Clip. Select Off, 2×, 4× or 8× independently for **Live** (default Off) and **Render** (default 4×). Render applies when the VST3 host signals offline processing. Real-time bounces can use Live. Match the settings to hear the same processing in both modes. Total plug-in latency is fixed at 40 samples, about 0.83 ms at 48 kHz, including Off and bypass. Continuous edits are smoothed and changes to routing crossfade.
+- Mono and stereo, 32-bit and 64-bit sample buffers are supported. The host saves routing and effect parameters. The editor is resizable in hosts supporting VST3 resizing.
+
+## Updating
+
+**Moving from FlowStrip** — DundaStrip uses the same VST3 class IDs as the earlier FlowStrip builds. Close the DAW and move the old `FlowStrip.vst3` folder outside all scan paths before installing DundaStrip. Keep the old build and a backup of your session until you have checked recall in your host.
+
+The state loader preserves the filter frequencies and finite compressor ratios saved in earlier builds, including 20:1. Check existing host automation in the top 5% of the Ratio knob's travel. That part now covers the extended ratio range, ending at ∞:1.
+
+The plug-in IDs stay the same. Older 0.1 and 0.2.0 plug-in states retain their original 2× oversampling on both paths. New instances use Off and 4×. The 0.1 state loader converts old EQ gains to the new range without changing their dB values and sets compressor makeup to unity. Check any DAW-written EQ gain automation from 0.1 separately. Previously recorded normalized automation may span the wider range. Keep copies of older projects before saving with a new version.
+
+## Installation
+
+Download the Windows x64 ZIP from [Releases](https://github.com/raphael-foliveira/DundaStrip/releases/latest), close your DAW and extract the ZIP. Copy the complete **DundaStrip.vst3** folder into `C:\Program Files\Common Files\VST3` and start REAPER. In the FX browser search for **DundaStrip** under **VST3**. If needed, use Preferences → Plug-ins → VST → Re-scan for new or modified plug-ins. To uninstall, close the DAW and remove only the DundaStrip.vst3 folder. PeakShifter has different VST3 IDs and is unaffected.
+
+## Rebuild and verify
+
+Use CMake 3.25 or newer, Visual Studio 2022 with Desktop development with C++, and the Steinberg VST3 SDK 3.8.0 with submodules. From this directory in PowerShell run
+
+```powershell
+git clone --recursive --branch v3.8.0_build_66 https://github.com/steinbergmedia/vst3sdk.git vst3sdk
+cmake -S . -B build -G "Visual Studio 17 2022" -A x64 -DVST3_SDK_PATH="$PWD/vst3sdk"
+cmake --build build --config Release --target DundaStrip DspTests EditorTests --parallel 4
+ctest --test-dir build -C Release --output-on-failure
+```
+
+The output bundle is `build/VST3/Release/DundaStrip.vst3`. The SDK validator runs on the plug-in build. SignalPath tests the DSP and routing. Editor loads the binary in a hidden Windows host and exercises the editor. You can also use the Ninja generator in a Visual Studio x64 developer shell with `-DCMAKE_BUILD_TYPE=Release` instead of the Visual Studio generator and architecture arguments.
+
+The VST3 wrapper, Windows editor infrastructure, biquad math, clipping curves and oversampling design draw on [DundasDSP PeakShifter](https://github.com/raphael-foliveira/PeakShifter). The graph gestures were informed by [FabFilter's Pro-Q workflow guide](https://prod.fabfilter.com/help/pro-q/using/eqdisplay). The SDK license accompanies the binary in Contents/Resources.
