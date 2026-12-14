@@ -7,8 +7,89 @@ using namespace dundastrip;
 void check(bool ok,const char* test) {
     if (!ok) { std::fprintf(stderr,"FAIL %s\n",test); std::exit(1); }
 }
+void testEmphasis()
+{
+    Engine e;
+    auto v=defaults;
+    v[driveOn]=1; v[clipOn]=0;
+    check(v[emphasisOn]==1 && plain(emphasisGain,v[emphasisGain])==0 &&
+          std::abs(plain(emphasisHz,v[emphasisHz])-3500)<1.e-8,"neutral shelf defaults");
+    for (double sr:{32000.,44100.,48000.,96000.,192000.}) {
+        e.prepare(sr);
+        for (int os=0;os<4;++os) for (double dbs:{-18.,6.,18.}) {
+            v[liveOS]=os/3.;
+            v[emphasisGain]=specs[emphasisGain].norm(dbs);
+            v[character]=1;
+            Settings s;
+            s.update(v,sr);
+            const double rate=sr*(1<<os);
+            check(std::abs(responseDb(s.preShelf,rate,3500)-dbs/2)<1.e-7,"emphasis shelf midpoint");
+            for (double f:{30.,1000.,3500.,10000.,14000.})
+                check(std::abs(responseDb(s.preShelf,rate,f)+responseDb(s.postShelf,rate,f))<1.e-7,
+                      "equal and opposite emphasis");
+            e.reset(v);
+            for (int i=0;i<500;++i) {
+                auto signal=[](int t){return Pair{.002*std::sin(t*.77),-.001*std::cos(t*.23)};};
+                auto out=e.process(signal(i),2);
+                check(out==(i<latency?Pair{}:signal(i-latency)),"unclipped shelf path is bit-transparent");
+            }
+        }
+    }
+    // Directly bracket the shaper with two independent, opposite shelves.
+    // At native rate this must match the optimized residual implementation.
+    e.prepare(48000);
+    v[liveOS]=0;
+    for (int mode=0;mode<4;++mode) for (double dbs:{-12.,9.}) {
+        v[character]=mode/3.;
+        v[emphasisGain]=specs[emphasisGain].norm(dbs);
+        auto flat=v;
+        flat[emphasisOn]=0;
+        Engine ref;
+        ref.prepare(48000);
+        e.reset(v); ref.reset(flat);
+        auto a=shelfSection(48000,3500,dbs,std::sqrt(.5),false);
+        auto b=shelfSection(48000,3500,-dbs,std::sqrt(.5),false);
+        FilterState before{},after{};
+        double difference=0;
+        for (int i=0;i<3000;++i) {
+            double x=.47*std::sin(.8*i)+.21*std::cos(.05*i);
+            double wet=e.process({x,0},2)[0];
+            double target=after.process(ref.process({before.process(x,a),0},2)[0],b);
+            check(std::abs(wet-target)<1.e-9,"matches explicit pre/post shelves");
+            difference=std::max(difference,std::abs(wet-x));
+        }
+        check(difference>.01,"saturation active");
+    }
+    for (int os=0;os<4;++os) {
+        v[liveOS]=os/3.; v[character]=1;
+        auto power=[&](double dbs,double freq,bool enabled=true) {
+            auto p=v;
+            p[emphasisGain]=specs[emphasisGain].norm(dbs);
+            p[emphasisHz]=specs[emphasisHz].norm(freq);
+            p[emphasisOn]=enabled;
+            e.reset(p);
+            double sum=0;
+            for (int i=0;i<2400;++i) {
+                auto x=e.process({.22*std::sin(2*pi*i*7/48),0},2);
+                check(x[1]==0,"emphasis channel isolation");
+                if (i>=480) sum+=x[0]*x[0];
+            }
+            return sum;
+        };
+        double neutral=power(0,3500), driven=power(12,3500);
+        check(driven<.6*neutral && driven<.6*power(12,15000),"high shelf drives high frequencies harder");
+        check(power(12,3500,false)==neutral,"emphasis bypass matches zero gain");
+        auto dry=v;
+        dry[mix]=0;
+        e.reset(dry);
+        for (int i=0;i<500;++i)
+            check(e.process({.7,-.42},2)==(i<latency?Pair{}:Pair{.7,-.42}),"dry mix excludes both shelves");
+    }
+    std::puts("Drive emphasis, inverse shelf, all modes and oversampling rates passed");
+}
 int main()
 {
+    testEmphasis();
     // Choose an FFT bin close to 1 kHz. Opposite polarities must not cancel.
     auto analyzer=std::make_unique<Analyzer>();
     Spectrum plot{};
@@ -67,10 +148,12 @@ int main()
         v[clipOn]=0;
         for (int n=0;n<6;++n) {
             int id=band(0,n);
-            v[links+n]=v[id]=1;
+            v[id]=1;
             v[id+kind]=(n%3)*.5;
             v[id+db]=(n%2)?.22:.8;
             v[id+q]=.4;
+            for (int field=enabled;field<=q;++field)
+                v[band(1,n,field)]=field==db?1-v[id+field]:v[id+field];
         }
         e.reset(v);
         double error=0;
@@ -255,11 +338,12 @@ int main()
         for (int i=0;i<600;++i) e.process({0,.5},2);
         check(e.peaks.saturation==0,"dry drive has no light");
     }
-    // Moving the saturator outside a linked pair must audibly change the result.
+    // Two independently configured bands on either side of Drive.
     auto render=[&](Route order) {
         v=defaults;
         v[clipOn]=0; v[driveOn]=1;
-        v[links+2]=v[band(0,2)]=1; v[band(0,2,db)]=.9;
+        v[band(1,2)]=v[band(0,2)]=1;
+        v[band(0,2,db)]=.9; v[band(1,2,db)]=.1;
         v[routing]=encode(order)/719.;
         v[gateSlot]=gateIndex(order)/6.;
         e.reset(v);
@@ -273,7 +357,9 @@ int main()
     check(render(decode(0))<.6*render(moveSlot(decode(0),4,5)),"emphasis around drive");
     v=defaults;
     v[driveOn]=v[compOn]=v[hpOn]=v[lpOn]=1;
-    v[band(0,2,db)]=.8; v[links+2]=v[band(0,2)]=v[gateOn]=1;
+    v[emphasisGain]=.75;
+    v[band(0,2,db)]=.8; v[band(1,2,db)]=.3;
+    v[band(1,2)]=v[band(0,2)]=v[gateOn]=1;
     for (int i=0;i<720;++i) for(int slot=0;slot<7;++slot) {
         v[gateSlot]=slot/6.;
         auto route=decode(i,slot);

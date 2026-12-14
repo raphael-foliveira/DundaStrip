@@ -59,7 +59,9 @@ int wmain(int argc,wchar_t** argv)
     auto state=[](int version,Values values) {
         auto stream=owned(new MemoryStream);
         stream->write(&version,sizeof(version),nullptr);
-        stream->write(values.data(),sizeof(double)*(version==1?int(compMakeup):version==2?int(liveOS):version<5?int(polarity):version==5?int(gateHold):int(parameterCount)),nullptr);
+        const int count=version==1?int(compMakeup):version==2?int(liveOS):version<5?int(polarity):
+                        version==5?int(gateHold):version==6?int(emphasisGain):int(parameterCount);
+        stream->write(values.data(),sizeof(double)*count,nullptr);
         stream->seek(0,IBStream::kIBSeekSet,nullptr);
         return stream;
     };
@@ -88,7 +90,26 @@ int wmain(int argc,wchar_t** argv)
     legacy[gateRelease]=.34;
     require(ctl->setComponentState(state(5,legacy))==kResultOk && val(gateOn)==1 &&
             val(gateRelease)==.34 && std::abs(plain(gateHold,val(gateHold))-25)<1.e-8,"v5 fixed hold");
-    require(ctl->setComponentState(state(6,defaults))==kResultOk,"v6 load");
+    legacy[gateHold]=.78; legacy[driveOn]=1;
+    legacy[legacyLinks+4]=1;
+    legacy[band(0,4,kind)]=.5;
+    legacy[band(0,4,q)]=.39;
+    legacy[band(0,4,hz)]=.43;
+    legacy[band(1,4,db)]=.04;
+    require(ctl->setComponentState(state(6,legacy))==kResultOk && val(gateHold)==.78 &&
+            val(driveOn)==1 && plain(emphasisGain,val(emphasisGain))==0,"v6 neutral emphasis");
+    require(val(legacyLinks+4)==0 && val(band(1,4))==1 && val(band(1,4,kind))==.5 &&
+            val(band(1,4,db))==.25 && val(band(1,4,hz))==.43 && val(band(1,4,q))==.39 &&
+            val(band(1,5,db))==0,"v6 keeps audible B curve and independent bands");
+    ctl->setParamNormalized(band(0,4,db),.62);
+    require(val(band(1,4,db))==.25,"imported B stays independent");
+    for (int n=0;n<6;++n) {
+        ParameterInfo info{};
+        require(ctl->getParameterInfo(legacyLinks+n,info)==kResultOk &&
+                (info.flags&ParameterInfo::kIsHidden) && !(info.flags&ParameterInfo::kCanAutomate),
+                "removed automation slots stay hidden");
+    }
+    require(ctl->setComponentState(state(7,defaults))==kResultOk,"v7 load");
     String128 label{};
     double normalized=0;
     require(ctl->getParamStringByValue(ratio,1,label)==kResultOk &&
@@ -100,7 +121,7 @@ int wmain(int argc,wchar_t** argv)
     require(parent && view && view->attached(parent,kPlatformTypeHWND)==kResultOk,"attach");
     auto child=GetWindow(parent,GW_CHILD);
     require(child,"child");
-    auto render=[&](const wchar_t* path=nullptr){
+    auto render=[&](const wchar_t* path=nullptr,bool inspectGraph=false){
         RECT rc{};
         GetClientRect(child,&rc);
         Gdiplus::Bitmap image(rc.right,rc.bottom,PixelFormat32bppRGB);
@@ -114,6 +135,18 @@ int wmain(int argc,wchar_t** argv)
             CLSID png{0x557cf406,0x1a04,0x11d3,{0x9a,0x73,0,0,0xf8,0x1e,0xf3,0x2e}};
             require(image.Save(path,&png)==Gdiplus::Ok,"save preview");
         }
+        unsigned long long hash=0;
+        if (inspectGraph) {
+            Gdiplus::Rect area(70,220,958,336);
+            Gdiplus::BitmapData data{};
+            require(image.LockBits(&area,Gdiplus::ImageLockModeRead,PixelFormat32bppRGB,&data)==Gdiplus::Ok,"graph pixels");
+            for (int y=0;y<area.Height;++y) {
+                auto pixels=reinterpret_cast<unsigned*>(static_cast<BYTE*>(data.Scan0)+y*data.Stride);
+                for (int x=0;x<area.Width;++x) hash=hash*16777619ULL^(pixels[x]&0xffffff);
+            }
+            image.UnlockBits(&data);
+        }
+        return hash;
     };
     auto drag=[&](int x,int y,int u,int v,WPARAM keys=0) {
         SendMessageW(child,WM_LBUTTONDOWN,keys,MAKELPARAM(x,y));
@@ -125,6 +158,34 @@ int wmain(int argc,wchar_t** argv)
     render(argc>2?argv[2]:nullptr);
     auto viewHeight=[&](){ ViewRect size{}; view->getSize(&size); return size.getHeight(); };
     require(viewHeight()==814,"tall EQ by default");
+    // Bypassing the other EQ must make its stored curve completely invisible.
+    for (int side:{0,1}) {
+        click(side?136:62,175);
+        auto probe=defaults;
+        int other=side?aOn:bOn;
+        auto graph=[&](){
+            require(ctl->setComponentState(state(7,probe))==kResultOk,"graph preset");
+            SendMessageW(child,WM_TIMER,1,0);
+            return render(nullptr,true);
+        };
+        probe[other]=0;
+        auto empty=graph();
+        probe[band(1-side,2)]=1;
+        probe[band(1-side,2,db)]=.85;
+        require(graph()==empty,"bypassed EQ leaves no shadow");
+        probe[other]=1;
+        require(graph()!=empty,"enabled EQ shows dashed curve");
+        probe=defaults;
+        graph();
+    }
+    click(62,175);
+    drag(545,756,545,716);
+    require(std::abs(plain(emphasisGain,val(emphasisGain))-9)<1.e-8,"emphasis gain gesture");
+    click(435,756);
+    require(!val(emphasisOn) && val(emphasisGain)==.75,"emphasis compare preserves gain");
+    click(435,756);
+    drag(545,756,545,756,MK_CONTROL);
+    require(val(emphasisOn) && val(emphasisGain)==.5,"neutral shelf reset");
     TestFrame frame;
     view->setFrame(&frame);
     click(192,629);
@@ -184,8 +245,7 @@ int wmain(int argc,wchar_t** argv)
     drag(220,106,450,106);
     click(62,175);
     click(283,175); click(439,175);
-    click(1017,175);
-    require(val(links+2)==1 && val(band(0,2))==1,"link");
+    require(val(band(0,2))==1 && !val(band(1,2)),"A enabled independently");
     drag(542,322,604,268);
     require(ctl->getParamNormalized(band(0,2,db))>.7,"drag node");
     drag(604,268,604,236,MK_CONTROL);
@@ -202,12 +262,15 @@ int wmain(int argc,wchar_t** argv)
     SendMessageW(child,WM_LBUTTONUP,0,MAKELPARAM(604,257));
     render();
     click(136,175);
-    drag(604,376,604,370);
-    click(1017,175);
-    require(std::abs(ctl->getParamNormalized(band(1,2,db))+ctl->getParamNormalized(band(0,2,db))-1)<1e-8,"unlink");
+    const double originalA=val(band(0,2,db));
+    click(283,175); click(439,175);
+    drag(542,322,483,347);
+    require(val(band(1,2,db))<.4 && val(band(0,2,db))==originalA,"independent B edit");
     click(55,175);
-    click(1017,175);
     click(428,497); click(605,497); click(37,526);
+    drag(545,624,545,597);
+    drag(486,624,486,632);
+    require(val(emphasisGain)>.5 && val(emphasisHz)<defaults[emphasisHz],"compact emphasis fields");
     drag(884,566,884,548);
     require(val(compMakeup)>defaults[compMakeup],"makeup knob");
     require(ctl->getParamNormalized(hpOn)==1 && ctl->getParamNormalized(driveOn)==1 &&
@@ -228,7 +291,7 @@ int wmain(int argc,wchar_t** argv)
     drag(961,566,961,620);
     Values patch{};
     for (int i=0;i<parameterCount;++i) patch[i]=val(i);
-    require(component->setState(state(6,patch))==kResultOk,"processor state");
+    require(component->setState(state(7,patch))==kResultOk,"processor state");
     auto saved=owned(new MemoryStream);
     require(component->getState(saved)==kResultOk,"save preset");
     saved->seek(0,IBStream::kIBSeekSet,nullptr);

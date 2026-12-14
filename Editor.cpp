@@ -103,7 +103,7 @@ struct Art {
         line(x,y-7,x,y-.5f,c,1.8f);
     }
 };
-enum Action { Nothing, Toggle, Dial, Select, Slot, Tab, Pick, Link, Graph, Node, Menu, Scope, Grip };
+enum Action { Nothing, Toggle, Dial, Select, Slot, Tab, Pick, Graph, Node, Menu, Scope, Grip };
 struct Hit {
     Action action=Nothing;
     int id=-1, option=0;
@@ -330,9 +330,8 @@ private:
     float sy() const { return float(rect.getHeight())/(height+extraHeight); }
     void invalidate() { dirty=true; if (window) InvalidateRect(window,nullptr,FALSE); }
     bool sync() {
-        Values raw{};
-        for (int i=0;i<parameterCount;++i) raw[i]=controller->getParamNormalized(i);
-        auto next=effective(raw);
+        Values next{};
+        for (int i=0;i<parameterCount;++i) next[i]=controller->getParamNormalized(i);
         double sr=controller->curveSampleRate();
         if (next==v && sr==rate) return false;
         v=next; rate=sr;
@@ -346,43 +345,16 @@ private:
             if (it->rect.Contains(x,y)) return *it;
         return {};
     }
-    int source(int id) const {
-        return id>=band(1,0) && id<compMakeup && v[links+(id-band(1,0))/5]>=.5 ? id-30:id;
-    }
     void setValue(int id,double norm) {
-        int dest=source(id);
-        if (dest!=id && (id-bands)%5==db) norm=1-norm;
-        norm=snap(dest,norm);
-        controller->setParamNormalized(dest,norm);
-        controller->performEdit(dest,norm);
+        norm=snap(id,norm);
+        controller->setParamNormalized(id,norm);
+        controller->performEdit(id,norm);
         sync(); invalidate();
     }
     void edit(int id,double n) {
-        int dest=source(id);
-        controller->beginEdit(dest);
+        controller->beginEdit(id);
         setValue(id,n);
-        controller->endEdit(dest);
-    }
-    void linkBand() {
-        int link=links+selected;
-        if (v[link]>=.5) {
-            // Materialise the current mirror on unlink, so no audible jump.
-            for (int i=0;i<5;++i) {
-                int id=band(1,selected,i);
-                controller->beginEdit(id);
-                controller->setParamNormalized(id,v[id]);
-                controller->performEdit(id,v[id]);
-                controller->endEdit(id);
-            }
-            edit(link,0);
-        } else {
-            if (side==1 || (v[band(0,selected)]<.5 && v[band(1,selected)]>=.5))
-                for (int i=0;i<5;++i) {
-                    double n=v[band(1,selected,i)];
-                    edit(band(0,selected,i),i==db?1-n:n);
-                }
-            edit(link,1);
-        }
+        controller->endEdit(id);
     }
     void startType(int id) { typing=id; typed.clear(); invalidate(); }
     void commit() {
@@ -471,7 +443,6 @@ private:
             case Toggle: edit(id,1-v[id]); break;
             case Tab: side=id; invalidate(); break;
             case Pick: selected=id; invalidate(); break;
-            case Link: linkBand(); break;
             case Menu: choose(id); break;
             case Select: edit(id,specs[id].norm(h.option)); break;
             case Slot:
@@ -492,8 +463,8 @@ private:
                     first=band(side,id,hz);
                     second=band(side,id,ctrl?q:db);
                 } else first=id;
-                if (first>=0) controller->beginEdit(gesture1=source(first));
-                if (second>=0) controller->beginEdit(gesture2=source(second));
+                if (first>=0) controller->beginEdit(first);
+                if (second>=0) controller->beginEdit(second);
                 SetCapture(window); invalidate();
                 break;
             }
@@ -504,10 +475,15 @@ private:
         auto h=hit(x,y);
         if (drag.action==Nothing) {
             const wchar_t* next=L"";
-            if (h.action==Link) next=L"Link corresponding bands in EQ A and B with opposite gains. Click again to unlink.";
             if (h.action==Grip) next=L"Drag to resize the EQ graph. Double-click to restore the default height.";
             if (h.action==Toggle && h.id==polarity) next=L"Invert input polarity on both channels.";
             if (h.action==Dial && h.id==gateHold) next=L"Hold keeps the gate open before release. Each new peak restarts the timer.";
+            if (h.action==Toggle && h.id==emphasisOn)
+                next=L"Emphasis    ·    Click to compare with and without the two shelves. Drive and both EQs keep their settings.";
+            if (h.action==Dial && (h.id==emphasisGain || h.id==emphasisHz))
+                next=v[emphasisOn]>=.5
+                    ? L"Emphasis    ·    The high shelf before Drive is mirrored after saturation. Drag to adjust or double-click to type."
+                    : L"Emphasis is bypassed. Click Emph to hear the high shelf and its inverse.";
             if (h.action==Dial && (h.id==gateHP || h.id==gateLP))
                 next=L"Gate sidechain only    ·    Drag HP up or LP down to filter the detector    ·    Ctrl-click to turn the filter off";
             if (hint!=next) {
@@ -539,10 +515,10 @@ private:
             // switching modes never replays earlier mouse travel.
             const bool editQ=(keys&MK_CONTROL)!=0;
             if (editQ!=ctrlDrag) {
-                controller->endEdit(gesture2);
+                controller->endEdit(second);
                 ctrlDrag=editQ;
                 second=band(side,selected,editQ?q:db);
-                controller->beginEdit(gesture2=source(second));
+                controller->beginEdit(second);
                 invalidate();
             }
             if (alt && !axis) {
@@ -557,8 +533,8 @@ private:
     void finishDrag(bool apply) {
         if (drag.action==Nothing) return;
         auto h=drag; drag={};
-        if (first>=0) controller->endEdit(gesture1);
-        if (second>=0) controller->endEdit(gesture2);
+        if (first>=0) controller->endEdit(first);
+        if (second>=0) controller->endEdit(second);
         if (apply && h.action==Slot && h.id!=dest) {
             auto next=moveSlot(route,h.id,dest);
             if (encode(next)!=encode(route)) edit(routing,encode(next)/719.);
@@ -709,32 +685,22 @@ private:
             bool sel=selected==n, active=v[band(side,n)]>=.5;
             a.dot(x+14,175,13,sel&&active?c:back,active||sel?c:edge);
             a.text(std::to_wstring(n+1),x,161,28,27,12,sel?(active?back:c):active?white:muted,true);
-            if (v[links+n]>=.5) a.dot(x+23,165,3,gold,back);
             zone(Pick,n,x,158,30,34);
         }
         int id=band(side,selected);
         a.power(439,175,v[id]>=.5?c:muted);
         zone(Toggle,id,420,157,38,36);
-        a.box(462,159,129,32,field,edge,9);
-        a.text(readout(id+kind)+L"  ▾",462,159,129,32,13,white,true);
-        zone(Menu,id+kind,462,159,129,32);
+        a.box(462,159,144,32,field,edge,9);
+        a.text(readout(id+kind)+L"  ▾",462,159,144,32,13,white,true);
+        zone(Menu,id+kind,462,159,144,32);
         for (int j=0;j<3;++j) {
-            float x=602+128*j;
+            float x=614+146*j;
             int p=id+hz+j;
             bool editing=drag.action==Node && p==second;
-            a.box(x,159,121,32,editing?fade(c,22):back,typing==p||editing?c:edge,9);
-            a.text(readout(p),x,159,121,32,13,c,true);
-            zone(Dial,p,x,159,121,32);
+            a.box(x,159,139,32,editing?fade(c,22):back,typing==p||editing?c:edge,9);
+            a.text(readout(p),x,159,139,32,13,c,true);
+            zone(Dial,p,x,159,139,32);
         }
-        bool linked=v[links+selected]>=.5;
-        a.box(989,159,56,32,linked?fade(gold,27):field,linked?gold:edge,9);
-        Color ink=linked?gold:dim;
-        for(int d:{-1,1}) {
-            float y=175.f-4*d, end=1017.f+9*d;
-            a.line(1017.f-9*d,y,end,y,ink,1.8f);
-            for(int j:{-1,1}) a.line(end,y,end-d*4,y+j*3.5f,ink,1.8f);
-        }
-        zone(Link,selected,989,159,56,32);
         a.box(31,203,1017,bottom-top+42,Color(16,22,30),Color(37,46,59),10);
         a.line(514,bottom+31,566,bottom+31,muted,2.5f);
         zone(Grip,0,468,bottom+21,144,20);
@@ -768,6 +734,7 @@ private:
             bool active=filter||s.on[curve==0?A:B];
             Color tint=filter?ice:curve==0?mint:lilac;
             bool main=curve==side;
+            if (!main && !active) continue;
             std::array<PointF,482> path{};
             for (int i=0;i<480;++i) {
                 double f=std::min(.499*rate,20*std::pow(1000.,i/479.));
@@ -876,10 +843,22 @@ private:
             zone(Dial,id,x,611,91,26);
         }
         group(409,169,L"Drive",driveOn,gold);
-        modes(a,character,415,160,gold);
+        a.box(485,485,58,24,field,edge,7);
+        a.text(readout(character)+L" ▾",485,485,58,24,11.5f,gold,true);
+        zone(Menu,character,485,483,58,28);
         knob(a,438,amount,L"Drive",gold);
         knob(a,493,mix,L"Mix",gold);
         knob(a,548,makeup,L"Trim",gold);
+        const bool emph=v[emphasisOn]>=.5;
+        a.box(415,612,40,24,emph?fade(gold,30):field,emph?fade(gold,120):edge,7);
+        a.text(L"Emph",415,612,40,24,11,emph?gold:dim,true);
+        zone(Toggle,emphasisOn,415,611,40,26);
+        for (int id:{emphasisHz,emphasisGain}) {
+            float x=id==emphasisHz?459:519, w=id==emphasisHz?56:53;
+            a.box(x,612,w,24,back,typing==id?gold:edge,7);
+            a.text(readout(id),x,612,w,24,10.8f,emph||typing==id?gold:muted,true);
+            zone(Dial,id,x,611,w,26);
+        }
         group(586,336,L"Compressor",compOn,ice);
         a.text(L"STEREO LINK",801,485,116,24,10,dim,true);
         const wchar_t* labels[]={L"Thresh",L"Ratio",L"Attack",L"Release",L"Knee"};
@@ -910,7 +889,7 @@ private:
             else if (drag.action==Dial) tip=wide(specs[drag.id].title)+L"    ·    Shift for precision    ·    Ctrl-click to reset    ·    Double-click to type";
             else if (drag.action==Nothing && !hint.empty()) tip=hint;
             a.text(tip,20,650,922,24,11.7f,dim,false,false);
-            a.text(L"DundaStrip   0.3.1",945,650,116,24,11,muted,true);
+            a.text(L"DundaStrip   0.4.0",945,650,116,24,11,muted,true);
         }
         a.g.Restore(previous);
     }
@@ -969,7 +948,7 @@ private:
     std::vector<Hit> zones;
     Hit drag{};
     Route route{};
-    int dest=0,side=0,selected=0,first=-1,second=-1,gesture1=-1,gesture2=-1;
+    int dest=0,side=0,selected=0,first=-1,second=-1;
     int typing=-1,axis=0;
     bool alt=false,ctrlDrag=false;
     float lastX=0,lastY=0,anchorX=0,anchorY=0;

@@ -4,15 +4,21 @@
 
 [Download the Windows VST3](https://github.com/raphael-foliveira/DundaStrip/releases/latest) · [Installation](#installation) · [Controls](#graph-and-controls) · [Build from source](#rebuild-and-verify)
 
-Drag the high-pass filter, low-pass filter, gate, two six-band EQs, Drive, and compressor into any of 5,040 orders. Input gain stays first and the output clipper stays last. Link individual EQ bands with opposite gains to shape which frequencies hit the saturator, or unlink them to tune the return curve independently.
+Drag the high-pass filter, low-pass filter, gate, two six-band EQs, Drive, and compressor into any of 5,040 orders. Input gain stays first and the output clipper stays last. EQ A and EQ B are independent. Drive has its own matched high shelves for frequency-selective saturation.
 
-![A linked bell on EQ A and its inverse on EQ B, with the high-pass, line drive and compressor enabled](Example.png)
+![Independent EQ curves with Drive emphasis, gate and compressor enabled](Example.png)
 
 ## First listen
 
-On a drum loop, turn on **Drive** with the power switch. Leave **Line** selected and try 9 to 15 dB of drive. In **EQ A**, click the graph to add a point, then click the **⇄** button to link it. Drag the point up around the body of the kick or the crack of the snare. The dashed curve shows the opposite gain in EQ B. Toggle Drive off and back on to hear what the pair is doing. At static settings with only linear stages in between, the two linked filters cancel. With Drive between them, the boosted range hits the saturator harder, and the second EQ shapes the resulting harmonics.
+On a drum loop, leave both EQs flat and switch on **Drive**. Choose **Soft** in the Drive header and start with 9 dB of drive. Leave the emphasis frequency at 3.50 kHz and drag the gain beside **Emph** up to +6 dB. Click **Emph** to compare the attack of the snare and cymbals with and without the shelves. Try negative gain to soften the top end going into the shaper.
 
-Try dragging **Comp** to the left of EQ A, then between EQ A and Drive. In the second position, the boost also influences the compressor's detector. For asymmetric shaping, click **⇄** again to unlink the selected pair and change only the return EQ. The editor keeps the current curve when unlinking.
+## Drive emphasis
+
+The two fields at the bottom of Drive set the high shelf frequency (100 Hz to 16 kHz) and gain (±18 dB). Both accept dragging, mouse wheel, Shift for fine adjustments, double-click to type and Ctrl-click to reset. **Emph** toggles both shelves together and retains your values. New instances start at 0 dB and 3.50 kHz.
+
+A +6 dB shelf before saturation gets a matching −6 dB shelf afterwards, with the same frequency and a fixed Q of 0.707. The shelves run at the selected internal sample rate for all four modes and travel with Drive. The frequency is capped at 45% of the host sample rate. The inverse shelf acts on the difference the shaper creates, preserving the dry path. This cancels the linear EQ change while leaving the effect of saturation audible. Drive Mix and Trim follow the shelf pair.
+
+Use EQ A and EQ B for broader tone shaping. For example, cut a boxy resonance before Drive and adjust the brightness independently afterwards. Moving either EQ anywhere in the chain leaves the emphasis pair intact.
 
 ## Signal flow
 
@@ -24,7 +30,7 @@ Try dragging **Comp** to the left of EQ A, then between EQ A and Drive. In the s
 
 ## Graph and controls
 
-Each EQ has six band slots with ±24 dB of gain per band. All twelve slots start disabled. Click anywhere on the graph to create the first point. Select any slot with its numbered button and use the adjacent power switch. The solid line is the selected EQ, the dashed line is the other EQ. The points show individual settings, so they can sit away from the total curve.
+Each EQ has six band slots with ±24 dB of gain per band. All twelve slots start disabled. Click anywhere on the graph to create the first point. Select any slot with its numbered button and use the adjacent power switch. The solid line shows the selected EQ. Its curve dims when bypassed so you can still edit it. The dashed line shows the other EQ only when that stage is active. The points show individual settings, so they can sit away from the total curve.
 
 | Gesture | Result |
 | --- | --- |
@@ -41,8 +47,6 @@ Each EQ has six band slots with ±24 dB of gain per band. All twelve slots start
 | Drag a knob or a numeric readout vertically | Adjust its value |
 | Ctrl-click a knob or numeric readout | Reset it to its default |
 | Double-click or right-click a numeric control | Type a value, e.g. 2k for 2000 Hz. Enter applies, Esc cancels |
-
-A linked pair shares frequency, shape, Q and band power with equal and opposite gains. The **⇄** button turns gold while linked and uses the selected side as the source when both bands are enabled. Linking replaces the other side's settings. Edits from either graph work. While linked, automate EQ A in the DAW. EQ B follows it and ignores its own band automation until unlinked. Module power remains independent.
 
 ## Analyzer and metering
 
@@ -80,7 +84,9 @@ Gate starts bypassed, just after the two filters. Drag its tile anywhere between
 
 **Moving from FlowStrip** — DundaStrip uses the same VST3 class IDs as the earlier FlowStrip builds. Close the DAW and move the old `FlowStrip.vst3` folder outside all scan paths before installing DundaStrip. Keep the old build and a backup of your session until you have checked recall in your host.
 
-Version 0.3.1 loads existing EQ band states and uses the original 25 ms hold for projects saved with 0.3.0. Projects from 0.2.3 and earlier open with Gate and polarity inversion off. Keep a backup before saving a project in 0.3.1 as earlier builds cannot read the new preset format.
+Version 0.4.0 starts older presets with neutral Drive emphasis. When loading a project that used inverse band links, the saved settings of each linked EQ A band are copied into EQ B with opposite gain. Both EQs are then independent. Old link automation is ignored. Check any automation that relied on EQ B following EQ A, including previously inactive automation on EQ B. Back up your project before saving as older versions cannot read the new preset format.
+
+Projects from 0.3.0 keep their original 25 ms gate hold. Projects from 0.2.3 and earlier open with Gate and input polarity inversion off.
 
 The original Signal flow parameter still orders the original six stages. Gate position selects one of seven insertion points. Automate both parameters when moving other stages across the gate.
 

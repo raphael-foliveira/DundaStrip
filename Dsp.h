@@ -156,6 +156,8 @@ struct Settings {
     std::array<Biquad,16> sections{};
     int mode=0;
     int os=0;
+    bool emphasize=false;
+    Biquad preShelf{}, postShelf{};
     double in=1, out=1, limit=1, drive=1, wet=1, trim=1, dc=0;
     double compensation=1, thresh=0, slope=0, att=0, rel=0, width=0;
     void update(const Values& v,double rate,bool offline=false)
@@ -182,13 +184,18 @@ struct Settings {
             sections[2*i]=c[0];
             sections[2*i+1]=c[1];
             for (int n=0;n<6;++n)
-                sections[4+6*i+n]=i && v[links+n]>=.5 ? sections[4+n].inverse()
-                    : bandSection(v,band(i,n),rate);
+                sections[4+6*i+n]=bandSection(v,band(i,n),rate);
         }
         in=(v[polarity]>=.5?-1:1)*gain(p(inputGain)); out=gain(p(output)); limit=gain(p(ceiling));
         clipping=v[clipOn]>=.5; hard=v[shape]>=.5;
         mode=int(p(character)); drive=gain(p(amount)); wet=p(mix)*.01; trim=gain(p(makeup));
         os=int(p(offline?renderOS:liveOS));
+        emphasize=on[Drive] && v[emphasisOn]>=.5 && v[emphasisGain]!=.5;
+        if (emphasize) {
+            const double f=std::min(rate*.45,p(emphasisHz));
+            preShelf=shelfSection(rate*(1<<os),f,p(emphasisGain),std::sqrt(.5),false);
+            postShelf=preShelf.inverse();
+        }
         dc=1-std::exp(-2*pi*7/(rate*(1<<os)));
         compensation=gain(p(compMakeup));
         thresh=p(threshold);
@@ -244,6 +251,7 @@ struct Fir {
 // Oversample only the nonlinear residual. A purely linear signal comes back
 // unchanged, including its top octave, after a 20 sample delay at each stage.
 struct Shaper {
+    FilterState pre{},post{};
     std::array<double,21> history{};
     std::array<double,2*maxTaps> delta{};
     int head=0;
@@ -254,6 +262,8 @@ struct Shaper {
         history[0]=x;
         double delayed=history.back(), correction=0;
         bool active=final?s.clipping:s.on[Drive];
+        const bool emphasis=!final && s.emphasize;
+        if (!emphasis) { pre={}; post={}; }
         double limit=final?s.limit:1/s.drive;
         const int factor=1<<s.os;
         const int taps=20*factor+1;
@@ -266,6 +276,7 @@ struct Shaper {
                     for (int i=phase;i<taps;i+=factor) u+=history[i/factor]*kernel[i];
                     u*=factor;
                 }
+                if (emphasis) u=pre.process(u,s.preShelf);
                 if (!final && s.mode<2) {
                     double z=u*s.drive;
                     if (s.mode==0) {
@@ -291,6 +302,11 @@ struct Shaper {
             if (active && !final && std::abs(u)>1.e-7)
                 peaks.saturation=std::max(peaks.saturation,-s.wet*d/u);
             if (active && !final && s.mode==1) d-=bias;
+            // PeakShifter's matched pair at the internal sample rate:
+            // H^-1(shape(Hx)) = x + H^-1(shape(Hx) - Hx).
+            // Only the nonlinear difference needs the inverse shelf. This
+            // leaves the dry signal and unclipped samples free of EQ drift.
+            if (emphasis) d=post.process(d,s.postShelf);
             if (factor==1) { correction=d; break; }
             head=(head+taps-1)%taps;
             delta[head]=delta[head+taps]=d;
@@ -318,11 +334,15 @@ struct Chain {
         for (auto* shaper:{&drive[0],&drive[1],&clip[0],&clip[1]}) {
             shaper->delta.fill(0);
             shaper->head=0;
+            shaper->pre=shaper->post={};
         }
     }
     void resetFilters() {
         for (auto& channel:filters) channel.fill({});
-        for (auto& shaper:drive) shaper.bias=0;
+        for (auto& shaper:drive) {
+            shaper.bias=0;
+            shaper.pre=shaper.post={};
+        }
     }
     Pair run(Pair x,int channels,const Fir& fir,Peaks& peaks)
     {
@@ -407,7 +427,7 @@ public:
     {
         offline=render;
         current={}; old={}; peaks={}; delay.fill({});
-        now=target=effective(v);
+        now=target=v;
         current.s.update(now,rate,offline);
         pos=fade=tick=0; moving=false; fresh=true;
     }
@@ -415,11 +435,11 @@ public:
     {
         if (offline!=render) reset(v,render);
         if (fresh) {
-            now=target=effective(v);
+            now=target=v;
             current.s.update(now,rate,offline);
             fresh=false;
-        } else if (auto next=effective(v); next!=target) {
-            target=next; moving=true;
+        } else if (v!=target) {
+            target=v; moving=true;
         }
     }
     Pair process(Pair x,int channels)

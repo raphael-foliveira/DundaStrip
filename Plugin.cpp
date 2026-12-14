@@ -28,13 +28,14 @@ static bool readState(IBStream* state, Values& values)
         return false;
     IBStreamer stream(state, kLittleEndian);
     int32 version = 0;
-    if (!stream.readInt32(version) || (version<1 || version>6))
+    if (!stream.readInt32(version) || (version<1 || version>7))
         return false;
     values=defaults;
     // Older presets used fixed 2x on both nonlinear stages.
     if (version<3) values[liveOS]=values[renderOS]=1./3;
     const int count=version==1?int(compMakeup):version==2?int(liveOS):
-                    version<5?int(polarity):version==5?int(gateHold):int(parameterCount);
+                    version<5?int(polarity):version==5?int(gateHold):
+                    version==6?int(emphasisGain):int(parameterCount);
     for (int i=0;i<count;++i) {
         double value;
         if (!stream.readDouble(value) || !std::isfinite(value))
@@ -45,6 +46,17 @@ static bool readState(IBStream* state, Values& values)
         if (version<4 && i==ratio && value>ratioPivot)
             value=specs[ratio].norm(std::pow(20.,std::min(1.,value)));
         values[i]=snap(i,std::clamp(value,0.,1.));
+    }
+    // Older states stored a dormant B band under each link. Capture the
+    // audible settings once on import, then allow independent edits.
+    for (int n=0;n<6;++n) {
+        if (version<=6 && values[legacyLinks+n]>=.5) {
+            for (int field=enabled;field<=q;++field) {
+                double a=values[band(0,n,field)];
+                values[band(1,n,field)]=field==db?1.-a:a;
+            }
+        }
+        values[legacyLinks+n]=0;
     }
     return true;
 }
@@ -160,7 +172,7 @@ public:
             return kInvalidArgument;
         IBStreamer stream(state, kLittleEndian);
         const auto values = snapshot();
-        return stream.writeInt32(6) && stream.writeDoubleArray(values.data(), parameterCount)
+        return stream.writeInt32(7) && stream.writeDoubleArray(values.data(), parameterCount)
             ? kResultOk : kResultFalse;
     }
 
@@ -214,7 +226,8 @@ private:
                 return;
             for (int32 i = 0; i < changes->getParameterCount(); ++i) {
                 auto* queue = changes->getParameterData(i);
-                if (queue && queue->getParameterId() < parameterCount && queue->getPointCount() > 0) {
+                if (queue && queue->getParameterId() < parameterCount &&
+                    !retired(queue->getParameterId()) && queue->getPointCount() > 0) {
                     const auto id = queue->getParameterId();
                     auto& point = points[id];
                     point.queue = queue;
@@ -351,7 +364,9 @@ tresult PLUGIN_API Controller::initialize(FUnknown* context)
         String128 title{}, unit{}, text{};
         UString(title,128).fromAscii(spec.title.c_str());
         UString(unit,128).fromAscii(spec.unit.c_str());
-        if (i==bypass)
+        if (retired(i))
+            parameters.addParameter(title,nullptr,1,0,ParameterInfo::kIsHidden|ParameterInfo::kIsReadOnly,i);
+        else if (i==bypass)
             parameters.addParameter(title,nullptr,1,0,ParameterInfo::kCanAutomate|ParameterInfo::kIsBypass,i);
         else if (spec.steps()) {
             auto* list=new StringListParameter(title,i,nullptr,ParameterInfo::kCanAutomate|ParameterInfo::kIsList);
@@ -439,6 +454,7 @@ tresult PLUGIN_API Controller::setComponentState(IBStream* state)
 tresult PLUGIN_API Controller::setParamNormalized(ParamID id,ParamValue value)
 {
     if (id>=parameterCount || !std::isfinite(value)) return kInvalidArgument;
+    if (retired(id)) return kResultFalse;
     return EditController::setParamNormalized(id,snap(id,std::clamp(value,0.,1.)));
 }
 
@@ -446,8 +462,8 @@ tresult PLUGIN_API Controller::setParamNormalized(ParamID id,ParamValue value)
 
 BEGIN_FACTORY_DEF("DundasDSP", "", "")
 DEF_CLASS2(INLINE_UID_FROM_FUID(dundastrip::processorId), PClassInfo::kManyInstances, kVstAudioEffectClass,
-           "DundaStrip", Vst::kDistributable, "Fx|Channel Strip", "0.3.1", kVstVersionString,
+           "DundaStrip", Vst::kDistributable, "Fx|Channel Strip", "0.4.0", kVstVersionString,
            dundastrip::Processor::create)
 DEF_CLASS2(INLINE_UID_FROM_FUID(dundastrip::controllerId), PClassInfo::kManyInstances, kVstComponentControllerClass,
-           "DundaStrip Controller", 0, "", "0.3.1", kVstVersionString, dundastrip::Controller::create)
+           "DundaStrip Controller", 0, "", "0.4.0", kVstVersionString, dundastrip::Controller::create)
 END_FACTORY

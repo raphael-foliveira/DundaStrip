@@ -57,11 +57,12 @@ enum Param {
     bypass, inputGain, routing, hpOn, lpOn, aOn, driveOn, bOn, compOn,
     hpHz, hpSlope, lpHz, lpSlope, character, amount, mix, makeup,
     threshold, ratio, attack, release, knee, clipOn, shape, ceiling, output,
-    links, bands=links+6, compMakeup=bands+60, liveOS, renderOS,
+    legacyLinks, bands=legacyLinks+6, compMakeup=bands+60, liveOS, renderOS,
     polarity, gateOn, gateSlot, gateThreshold, gateAttack, gateRelease, gateHP, gateLP,
-    gateHold, parameterCount
+    gateHold, emphasisGain, emphasisHz, emphasisOn, parameterCount
 };
 constexpr int powerId(int module) { return module==Gate ? gateOn : hpOn+module; }
+constexpr bool retired(unsigned id) { return id>=legacyLinks && id<bands; }
 enum Field { enabled, kind, hz, db, q };
 constexpr int band(int side,int n,int field=0) { return bands + (side*6+n)*5 + field; }
 using Values = std::array<double,parameterCount>;
@@ -139,6 +140,9 @@ inline const auto specs = [] {
     s[amount]={"Drive","dB",0,36,9};
     s[mix]={"Drive mix","%",0,100,100};
     s[makeup]={"Drive trim","dB",-18,18,0};
+    s[emphasisGain]={"Drive emphasis gain","dB",-18,18,0};
+    s[emphasisHz]={"Drive emphasis frequency","Hz",100,16000,3500,true};
+    toggle(emphasisOn,"Drive emphasis enabled",true);
     s[threshold]={"Compressor threshold","dB",-60,0,-18};
     s[ratio]={"Ratio",":1",1,ratioEndpoint,3,true,{},true};
     s[attack]={"Attack","ms",0.1,200,12,true};
@@ -153,7 +157,8 @@ inline const auto specs = [] {
     s[output]={"Output trim","dB",-24,12,0};
     constexpr double freqs[]={70,200,600,1800,5000,12000};
     for (int n=0;n<6;++n) {
-        toggle(links+n,"Inverse link "+std::to_string(n+1));
+        // Keep all later VST parameter IDs and host indices stable.
+        toggle(legacyLinks+n,"Reserved "+std::to_string(n+1));
         for (int side=0;side<2;++side) {
             std::string prefix=(side?"B":"A")+std::to_string(n+1)+" ";
             int id=band(side,n);
@@ -177,16 +182,5 @@ inline Route signalFlow(const Values& v) {
 }
 inline double snap(int id, double value) {
     return specs[id].steps() ? specs[id].norm(plain(id,value)) : std::clamp(value,0.,1.);
-}
-// While linked, EQ A is the automation source. The editor redirects edits from B.
-inline Values effective(Values v)
-{
-    for (int n=0;n<6;++n)
-        if (v[links+n]>=.5)
-            for (int i=0;i<5;++i) {
-                double a=v[band(0,n,i)];
-                v[band(1,n,i)] = i==db ? 1-a : a;
-            }
-    return v;
 }
 } // namespace dundastrip
