@@ -18,14 +18,16 @@ namespace {
 
 
 constexpr int width=1080, height=682;
-constexpr float left=70, right=1028, top=220, bottom=424;
+constexpr float left=70, right=1028, top=220, defaultBottom=424;
+constexpr int defaultExtra=132, maxExtra=320;
 constexpr wchar_t windowClass[]=L"DundaStripEditor_6CD9C06C";
-const ViewRect initialRect(0,0,width,height);
+const ViewRect initialRect(0,0,width,height+defaultExtra);
 const Color back(15,19,26), panel(25,31,41), field(34,42,54), edge(49,60,75),
             white(238,244,249), dim(164,178,196), muted(110,128,149),
             mint(96,232,196), lilac(186,157,255), gold(255,185,98),
             ice(119,191,252), salmon(255,130,126);
-const Color tints[]={ice,ice,mint,gold,lilac,ice};
+const Color keyTint(148,222,161);
+const Color tints[]={ice,ice,mint,gold,lilac,ice,keyTint};
 using Str=std::wstring;
 Color fade(Color c,int alpha) { return Color(BYTE(alpha),c.GetR(),c.GetG(),c.GetB()); }
 Str wide(const std::string& s) { return {s.begin(),s.end()}; }
@@ -44,7 +46,8 @@ Str valueText(int id,double norm)
     if (spec.unit=="dB") return (p>0?L"+":L"")+num(p)+L" dB";
     if (id==ratio) return norm>=1. ? L"∞:1" : num(p,p>=100?0:1)+L":1";
     if (id==mix) return num(p,0)+L"%";
-    if (spec.unit=="ms") return num(p,p>=100?0:1)+L" ms";
+    if (id==gateHold && p<.05) return L"0 ms";
+    if (spec.unit=="ms") return num(p,p>=100?0:p<.1?2:1)+L" ms";
     return L"Q  "+num(p,2);
 }
 
@@ -100,7 +103,7 @@ struct Art {
         line(x,y-7,x,y-.5f,c,1.8f);
     }
 };
-enum Action { Nothing, Toggle, Dial, Select, Slot, Tab, Pick, Link, Graph, Node, Menu, Scope };
+enum Action { Nothing, Toggle, Dial, Select, Slot, Tab, Pick, Link, Graph, Node, Menu, Scope, Grip };
 struct Hit {
     Action action=Nothing;
     int id=-1, option=0;
@@ -164,6 +167,10 @@ public:
     {
         if (!size || size->getWidth() <= 0 || size->getHeight() <= 0)
             return kInvalidArgument;
+        float extra=size->getHeight()*float(width)/size->getWidth()-height;
+        extraHeight=extra<1 ? 0 : std::min(extra,float(maxExtra));
+        bottom=defaultBottom+extraHeight;
+        invalidate();
         if (window)
             SetWindowPos(window, nullptr, 0, 0, size->getWidth(), size->getHeight(),
                          SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
@@ -176,11 +183,19 @@ public:
         if (!size) return kInvalidArgument;
         int w=std::clamp(int(size->getWidth()),810,2160);
         size->right=size->left+w;
-        size->bottom=size->top+int(std::round(w*double(height)/width));
+        auto scaled=[w](int h){ return int(std::round(w*double(h)/width)); };
+        size->bottom=size->top+std::clamp(int(size->getHeight()),scaled(height),scaled(height+maxExtra));
         return kResultTrue;
     }
 
 private:
+    void resizeGraph(float extra) {
+        int desired=int(std::round((height+std::clamp(extra,0.f,float(maxExtra)))*sx()));
+        if (desired==rect.getHeight()) return;
+        ViewRect request(0,0,rect.getWidth(),desired);
+        // The host commits the requested resize via onSize.
+        if (plugFrame) plugFrame->resizeView(this,&request);
+    }
     static LRESULT CALLBACK dispatch(HWND hwnd, UINT message, WPARAM w, LPARAM l)
     {
         if (message == WM_NCCREATE) {
@@ -214,21 +229,23 @@ private:
                 bool redraw=inMeter.update(m.input,now);
                 redraw|=outMeter.update(m.output,now);
                 double gr=std::max(m.compression,compMeter-1.2);
-                double reduction=std::max({0.,-level(1-std::min(.999999,m.reduction)),clipMeter-1.});
-                redraw|=gr!=compMeter || reduction!=clipMeter;
-                compMeter=gr; clipMeter=reduction;
-                double driveDb=-level(1-std::min(.999999,m.saturation));
-                // Suppress inaudible low-level curvature in the analog modes.
-                if (driveDb<.01) driveDb=0;
-                double driveGR=v[driveOn]>=.5 && v[bypass]<.5
-                    ? std::max(driveDb,driveMeter-1.2) : 0.;
-                redraw|=driveMeter!=driveGR;
-                driveMeter=driveGR;
-                if (driveDb>=lightDb || now>=holdUntil || v[driveOn]<.5 || v[bypass]>=.5) {
-                    redraw|=driveDb!=lightDb;
-                    lightDb=driveDb;
-                    holdUntil=now+.16;
-                }
+                redraw|=gr!=compMeter;
+                compMeter=gr;
+                auto updateLight=[&](int i,int id,double attenuation) {
+                    double db=-level(1-std::min(.999999,attenuation));
+                    bool off=v[id]<.5 || v[bypass]>=.5;
+                    if (db<.01 || off) db=0;
+                    if (db>=lightDb[i] || now>=holdUntil[i] || off) {
+                        redraw|=db!=lightDb[i];
+                        lightDb[i]=db;
+                        holdUntil[i]=now+.16;
+                    }
+                };
+                updateLight(0,driveOn,m.saturation);
+                updateLight(1,clipOn,m.reduction);
+                bool passing=m.openness>.01 && v[gateOn]>=.5 && v[bypass]<.5;
+                redraw|=passing!=gateOpen;
+                gateOpen=passing;
                 if (scope) {
                     Spectrum bins{};
                     bool fresh=controller->readSpectrum(scope,bins);
@@ -249,6 +266,9 @@ private:
                 return 0;
             case WM_MOUSEMOVE:
                 move(GET_X_LPARAM(l)/sx(),GET_Y_LPARAM(l)/sy(),w);
+                return 0;
+            case WM_MOUSELEAVE:
+                if (!hint.empty()) { hint.clear(); invalidate(); }
                 return 0;
             case WM_LBUTTONUP:
                 finishDrag(true);
@@ -307,7 +327,7 @@ private:
         if (graphicsToken) { GdiplusShutdown(graphicsToken); graphicsToken=0; }
     }
     float sx() const { return float(rect.getWidth())/width; }
-    float sy() const { return float(rect.getHeight())/height; }
+    float sy() const { return float(rect.getHeight())/(height+extraHeight); }
     void invalidate() { dirty=true; if (window) InvalidateRect(window,nullptr,FALSE); }
     bool sync() {
         Values raw{};
@@ -319,7 +339,7 @@ private:
         return true;
     }
     void zone(Action a,int id,float x,float y,float w,float h,int option=0) {
-        zones.push_back({a,id,option,RectF(x,y,w,h)});
+        zones.push_back({a,id,option,RectF(x,y+zoneOffset,w,h)});
     }
     Hit hit(float x,float y) const {
         for (auto it=zones.rbegin();it!=zones.rend();++it)
@@ -399,6 +419,17 @@ private:
         commit();
         auto h=hit(x,y);
         bool ctrl=(keys&MK_CONTROL)!=0, dbl=message==WM_LBUTTONDBLCLK;
+        if (h.action==Grip) {
+            if (dbl || ctrl) resizeGraph(defaultExtra);
+            else if (message==WM_LBUTTONDOWN) {
+                drag=h;
+                anchorY=y;
+                startHeight=extraHeight;
+                first=second=-1;
+                SetCapture(window);
+            }
+            return;
+        }
         if (message==WM_RBUTTONDOWN) {
             if (h.action==Node) { selected=h.id; edit(band(side,h.id),0); }
             else if (h.action==Dial) startType(h.id);
@@ -454,7 +485,7 @@ private:
                 first=second=-1;
                 if (drag.action==Slot) {
                     dest=id;
-                    route=decode(int(plain(routing,v[routing])));
+                    route=signalFlow(v);
                     if (route[id]==A || route[id]==B) side=route[id]==B;
                 } else if (drag.action==Node) {
                     selected=id;
@@ -472,13 +503,32 @@ private:
     void move(float x,float y,WPARAM keys) {
         auto h=hit(x,y);
         if (drag.action==Nothing) {
-            LPCWSTR cursor=h.action==Dial?IDC_SIZENS:h.action==Node?IDC_SIZEALL:
+            const wchar_t* next=L"";
+            if (h.action==Link) next=L"Link corresponding bands in EQ A and B with opposite gains. Click again to unlink.";
+            if (h.action==Grip) next=L"Drag to resize the EQ graph. Double-click to restore the default height.";
+            if (h.action==Toggle && h.id==polarity) next=L"Invert input polarity on both channels.";
+            if (h.action==Dial && h.id==gateHold) next=L"Hold keeps the gate open before release. Each new peak restarts the timer.";
+            if (h.action==Dial && (h.id==gateHP || h.id==gateLP))
+                next=L"Gate sidechain only    ·    Drag HP up or LP down to filter the detector    ·    Ctrl-click to turn the filter off";
+            if (hint!=next) {
+                hint=next;
+                if (!hint.empty()) {
+                    TRACKMOUSEEVENT event{sizeof(TRACKMOUSEEVENT),TME_LEAVE,window,0};
+                    TrackMouseEvent(&event);
+                }
+                invalidate();
+            }
+            LPCWSTR cursor=h.action==Dial||h.action==Grip?IDC_SIZENS:h.action==Node?IDC_SIZEALL:
                 h.action==Graph?IDC_CROSS:h.action==Nothing?IDC_ARROW:IDC_HAND;
             SetCursor(LoadCursorW(nullptr,cursor));
             return;
         }
+        if (drag.action==Grip) {
+            resizeGraph(startHeight+y-anchorY);
+            return;
+        }
         if (drag.action==Slot) {
-            int slot=std::clamp(int((x-14)/131)-1,0,5);
+            int slot=std::clamp(int((x-167)/116),0,6);
             if (dest!=slot) { dest=slot; invalidate(); }
             return;
         }
@@ -509,8 +559,11 @@ private:
         auto h=drag; drag={};
         if (first>=0) controller->endEdit(gesture1);
         if (second>=0) controller->endEdit(gesture2);
-        if (apply && h.action==Slot && h.id!=dest)
-            edit(routing,encode(moveSlot(route,h.id,dest))/719.);
+        if (apply && h.action==Slot && h.id!=dest) {
+            auto next=moveSlot(route,h.id,dest);
+            if (encode(next)!=encode(route)) edit(routing,encode(next)/719.);
+            if (gateIndex(next)!=gateIndex(route)) edit(gateSlot,gateIndex(next)/6.);
+        }
         if (apply && h.action==Node && alt && !axis) {
             int id=band(side,selected);
             if (ctrlDrag) edit(id+kind,std::fmod(plain(id+kind,v[id+kind])+1,3.)*.5);
@@ -531,16 +584,22 @@ private:
     void meters(Art a) {
         meter(a,205,23,226,L"IN",inMeter.held,float(inMeter.fraction()),inMeter.held>0?salmon:mint);
         meter(a,205,46,226,L"OUT",outMeter.held,float(outMeter.fraction()),outMeter.held>0?salmon:mint);
-        meter(a,217,627,160,L"GR",driveMeter,float(std::min(1.,driveMeter/18)),gold);
-        meter(a,490,627,284,L"GR",compMeter,float(std::min(1.,compMeter/18)),ice);
-        meter(a,883,627,85,L"CLIP",clipMeter,float(std::min(1.,clipMeter/18)),salmon);
-        const Color led=lightDb>=6?Color(255,83,77):lightDb>=3?Color(255,159,55):
-            lightDb>=1?Color(249,224,91):lightDb>0?Color(76,224,129):Color(48,59,69);
-        if (lightDb>0) {
-            a.dot(289,500,10,fade(led,20),fade(led,14));
-            a.dot(289,500,7,fade(led,65),fade(led,55));
+        meter(a,598,627+extraHeight,232,L"GR",compMeter,float(std::min(1.,compMeter/18)),ice);
+        auto light=[&](float x,Color led,bool active) {
+            float y=497+extraHeight;
+            if (active) {
+                a.dot(x,y,10,fade(led,20),fade(led,14));
+                a.dot(x,y,7,fade(led,65),fade(led,55));
+            }
+            a.dot(x,y,4.5f,active?led:Color(48,59,69),active?fade(white,95):muted);
+        };
+        light(380,keyTint,gateOpen && v[gateOn]>=.5 && v[bypass]<.5);
+        for (int i=0;i<2;++i) {
+            const double db=lightDb[i];
+            Color led=db>=6?Color(255,83,77):db>=3?Color(255,159,55):
+                      db>=1?Color(249,224,91):Color(76,224,129);
+            light(i?1039:558,led,db>0 && v[i?clipOn:driveOn]>=.5 && v[bypass]<.5);
         }
-        a.dot(289,500,4.5f,led,lightDb>0?fade(white,95):muted);
     }
     void header(Art a) {
         for (int i=0;i<3;++i) {
@@ -581,34 +640,41 @@ private:
     }
     void flow(Art a) {
         bool preview=drag.action==Slot;
-        auto r=preview?moveSlot(route,drag.id,dest):decode(int(plain(routing,v[routing])));
-        const wchar_t* labels[]={L"High-pass",L"Low-pass",L"EQ A",L"Drive",L"EQ B",L"Comp"};
-        for (int i=0;i<8;++i) {
-            float x=20+131*i;
-            bool fixed=i==0||i==7;
-            int m=fixed?0:r[i-1], id=i==7?clipOn:hpOn+m;
+        auto r=preview?moveSlot(route,drag.id,dest):signalFlow(v);
+        const wchar_t* labels[]={L"High-pass",L"Low-pass",L"EQ A",L"Drive",L"EQ B",L"Comp",L"Gate"};
+        for (int i=0;i<9;++i) {
+            float x=i==0?20:171+116*(i-1);
+            float w=i==0?142:i==8?76:107;
+            bool fixed=i==0||i==8;
+            int m=fixed?0:r[i-1], id=i==8?clipOn:powerId(m);
             bool on=i==0||v[id]>=.5, lift=preview&&i==dest+1;
-            Color c=i==0?white:i==7?salmon:tints[m];
-            a.box(x,80,122,51,lift?field:panel,lift?c:edge);
-            if (on) a.line(x+10,80,x+112,80,c,2);
-            if (!fixed) zone(Slot,i-1,x,80,122,51);
+            Color c=i==0?white:i==8?salmon:tints[m];
+            a.box(x,80,w,51,lift?field:panel,lift?c:edge);
+            if (on) a.line(x+10,80,x+w-10,80,c,2);
+            if (!fixed) zone(Slot,i-1,x,80,w,51);
             if (i>0) {
-                a.power(x+17,106,on?c:muted);
-                zone(Toggle,id,x,81,32,49);
+                a.power(x+15,106,on?c:muted);
+                zone(Toggle,id,x,81,28,49);
             }
             if (i==0) {
-                dial(a,x+26,106,16,inputGain,mint);
-                a.text(L"Input",x+45,85,74,18,12,white,true);
-                a.text(readout(inputGain),x+45,103,74,22,12,mint,true);
-                zone(Dial,inputGain,x,80,122,51);
+                dial(a,x+24,106,16,inputGain,mint);
+                a.text(L"Input",x+42,85,62,18,12,white,true);
+                a.text(readout(inputGain),x+42,103,62,22,12,mint,true);
+                zone(Dial,inputGain,x,80,104,51);
+                bool inv=v[polarity]>=.5;
+                a.box(x+106,91,28,29,inv?fade(mint,32):field,inv?mint:edge,8);
+                Color ink=inv?mint:dim;
+                a.dot(x+120,105.5f,6,Color(0,0,0,0),ink,1.6f);
+                a.line(x+113,113,x+127,98,ink,1.7f);
+                zone(Toggle,polarity,x+104,85,36,41);
             } else {
-                a.text(i==7?L"Clip out":labels[m],x+28,80,i==7?83:74,51,13,on?white:dim,true);
+                a.text(i==8?L"Clip":labels[m],x+25,80,i==8?44:65,51,12.5f,on?white:dim,true);
                 if (!fixed) for (int j=0;j<6;++j)
-                    a.dot(x+106+4*(j%2),101+5*(j/2),.8f,muted,muted);
+                    a.dot(x+94+4*(j%2),101+5*(j/2),.8f,muted,muted);
             }
-            if (i<7) {
-                a.line(x+124,103,x+127,106,muted);
-                a.line(x+124,109,x+127,106,muted);
+            if (i<8) {
+                a.line(x+w+3,103,x+w+6,106,muted);
+                a.line(x+w+3,109,x+w+6,106,muted);
             }
         }
     }
@@ -630,7 +696,7 @@ private:
 
     void equalizer(Art a) {
         Color c=side?lilac:mint;
-        a.box(20,147,1039,314,panel,edge,18);
+        a.box(20,147,1039,bottom-110,panel,edge,18);
         for (int i=0;i<2;++i) {
             float x=33+i*72;
             Color tint=i?lilac:mint;
@@ -641,31 +707,37 @@ private:
         for (int n=0;n<6;++n) {
             float x=197+36*n;
             bool sel=selected==n, active=v[band(side,n)]>=.5;
-            a.dot(x+14,175,13,sel?c:back,active?c:edge);
-            a.text(std::to_wstring(n+1),x,161,28,27,12,sel?back:active?white:muted,true);
+            a.dot(x+14,175,13,sel&&active?c:back,active||sel?c:edge);
+            a.text(std::to_wstring(n+1),x,161,28,27,12,sel?(active?back:c):active?white:muted,true);
             if (v[links+n]>=.5) a.dot(x+23,165,3,gold,back);
             zone(Pick,n,x,158,30,34);
         }
         int id=band(side,selected);
         a.power(439,175,v[id]>=.5?c:muted);
         zone(Toggle,id,420,157,38,36);
-        a.box(462,159,113,32,field,edge,9);
-        a.text(readout(id+kind)+L"  ▾",462,159,113,32,13,white,true);
-        zone(Menu,id+kind,462,159,113,32);
+        a.box(462,159,129,32,field,edge,9);
+        a.text(readout(id+kind)+L"  ▾",462,159,129,32,13,white,true);
+        zone(Menu,id+kind,462,159,129,32);
         for (int j=0;j<3;++j) {
-            float x=586+111*j;
+            float x=602+128*j;
             int p=id+hz+j;
             bool editing=drag.action==Node && p==second;
-            a.box(x,159,105,32,editing?fade(c,22):back,typing==p||editing?c:edge,9);
-            a.text(readout(p),x,159,105,32,13,c,true);
-            zone(Dial,p,x,159,105,32);
+            a.box(x,159,121,32,editing?fade(c,22):back,typing==p||editing?c:edge,9);
+            a.text(readout(p),x,159,121,32,13,c,true);
+            zone(Dial,p,x,159,121,32);
         }
         bool linked=v[links+selected]>=.5;
-        a.box(925,159,120,32,linked?fade(gold,27):field,linked?gold:edge,9);
-        a.text(linked?L"⇄   Linked":L"⇄   Inverse",925,159,120,32,13,linked?gold:dim,true);
-        zone(Link,selected,925,159,120,32);
-
-        a.box(31,203,1017,246,Color(16,22,30),Color(37,46,59),10);
+        a.box(989,159,56,32,linked?fade(gold,27):field,linked?gold:edge,9);
+        Color ink=linked?gold:dim;
+        for(int d:{-1,1}) {
+            float y=175.f-4*d, end=1017.f+9*d;
+            a.line(1017.f-9*d,y,end,y,ink,1.8f);
+            for(int j:{-1,1}) a.line(end,y,end-d*4,y+j*3.5f,ink,1.8f);
+        }
+        zone(Link,selected,989,159,56,32);
+        a.box(31,203,1017,bottom-top+42,Color(16,22,30),Color(37,46,59),10);
+        a.line(514,bottom+31,566,bottom+31,muted,2.5f);
+        zone(Grip,0,468,bottom+21,144,20);
         zone(Graph,0,left-10,top-10,right-left+20,bottom-top+20);
         // Leave the spectrum behind the grid and EQ points. Cache this
         // transparent overlay until parameters or geometry change.
@@ -685,7 +757,7 @@ private:
             float x=left+float(specs[id+hz].norm(f))*(right-left);
             bool major=f==20||f==50||f==100||f==200||f==500||f==1000||f==2000||f==5000||f==10000||f==20000;
             a.line(x,top,x,bottom,major?edge:Color(28,36,46));
-            if (major) a.text(f>=1000?std::to_wstring(f/1000)+L"k":std::to_wstring(f),x-22,426,44,20,11,dim);
+            if (major) a.text(f>=1000?std::to_wstring(f/1000)+L"k":std::to_wstring(f),x-22,bottom+2,44,20,11,dim);
         }
         Settings s;
         s.update(v,rate);
@@ -744,10 +816,10 @@ private:
         a.line(x+.29f*radius*dx,y+.29f*radius*dy,x+.65f*radius*dx,y+.65f*radius*dy,white,2.2f);
     }
     void knob(Art a,float x,int id,const Str& name,Color tint) {
-        dial(a,x,566,21,id,tint);
-        a.text(name,x-37,519,74,20,12,dim,true);
-        a.text(readout(id),x-39,588,78,23,12,tint,true);
-        zone(Dial,id,x-31,518,62,95);
+        dial(a,x,564,20,id,tint);
+        a.text(name,x-31,514,62,23,11.7f,dim,true);
+        a.text(readout(id),x-34,586,68,22,11.5f,tint,true);
+        zone(Dial,id,x-27,514,54,94);
     }
     void modes(Art a,int id,float x,float w,Color c) {
         int count=specs[id].steps()+1;
@@ -755,47 +827,68 @@ private:
         for (int i=0;i<count;++i) {
             bool chosen=plain(id,v[id])==i;
             float u=x+cell*i;
-            a.box(u,487,cell-3,26,chosen?fade(c,30):field,chosen?fade(c,120):field,7);
-            a.text(wide(specs[id].options[i]),u,487,cell-3,26,11.5f,chosen?c:dim,true);
-            zone(Select,id,u,487,cell,26,i);
+            a.box(u,612,cell-3,24,chosen?fade(c,30):field,chosen?fade(c,120):field,7);
+            a.text(wide(specs[id].options[i]),u,612,cell-3,24,11.5f,chosen?c:dim,true);
+            zone(Select,id,u,611,cell,26,i);
         }
     }
     void controls(Art a) {
         auto group=[&](float x,float w,const Str& name,int id,Color c) {
             a.box(x,474,w,170,panel,edge,16);
             if (id>=0) {
-                a.power(x+20,500,v[id]>=.5?c:muted);
-                zone(Toggle,id,x+3,480,34,40);
+                a.power(x+19,497,v[id]>=.5?c:muted);
+                zone(Toggle,id,x+2,477,34,36);
+                a.text(name,x+34,480,w-46,33,14,white,true,false);
             }
-            a.text(name,x+(id>=0?34:13),483,w-36,33,14,white,true,false);
         };
-        group(20,175,L"",-1,ice);
+        group(20,145,L"",-1,ice);
         for (int i=0;i<2;++i) {
-            float x=65+85*i;
+            float x=58+69*i;
             int id=hpSlope+2*i;
-            a.power(x-26,529,v[hpOn+i]>=.5?ice:muted);
-            a.box(x-10,518,47,22,field,edge,7);
-            a.text(readout(id)+L" ▾",x-10,518,47,22,12,ice,true);
             knob(a,x,id-1,L"",ice);
-            zone(Toggle,hpOn+i,x-42,516,31,26);
-            zone(Menu,id,x-10,516,48,26);
-            a.text(i?L"Low-pass":L"High-pass",x-43,487,86,26,12,dim,true);
+            a.power(x-21,526,v[hpOn+i]>=.5?ice:muted);
+            a.box(x-7,515,37,22,field,edge,7);
+            a.text(readout(id)+L" ▾",x-7,515,37,22,11.5f,ice,true);
+            zone(Toggle,hpOn+i,x-34,512,26,28);
+            zone(Menu,id,x-8,512,41,28);
+            a.text(i?L"Low-pass":L"High-pass",x-34,484,68,26,11.8f,dim,true);
         }
-        a.text(L"SLOPE   /   dB PER OCTAVE",20,617,175,20,10,dim,true);
-        group(206,262,L"Drive",driveOn,gold);
-        modes(a,character,306,155,gold);
-        knob(a,252,amount,L"Drive",gold);
-        knob(a,337,mix,L"Mix",gold);
-        knob(a,422,makeup,L"Trim",gold);
-        group(479,383,L"Compressor",compOn,ice);
-        a.text(L"STEREO LINK",737,488,120,24,10,dim,true);
+        a.text(L"SLOPE   /   dB PER OCTAVE",20,612,145,24,9.5f,dim,true);
+        group(173,227,L"Gate",gateOn,keyTint);
+        knob(a,204,gateThreshold,L"Thresh",keyTint);
+        knob(a,259,gateAttack,L"Attack",keyTint);
+        knob(a,314,gateHold,L"Hold",keyTint);
+        knob(a,369,gateRelease,L"Release",keyTint);
+        a.text(L"SC",178,612,24,24,11,dim,true);
+        for (int i=0;i<2;++i) {
+            int id=i?gateLP:gateHP;
+            float x=204+96*i;
+            bool off=v[id]==defaults[id] && typing!=id;
+            Str value=readout(id);
+            if (off) value=L"Off";
+            else if (typing!=id) {
+                double f=plain(id,v[id]);
+                value=f>=1000?num(f/1000,2)+L"k":num(f,0);
+            }
+            a.box(x,612,91,24,back,typing==id?keyTint:edge,7);
+            a.text(i?L"LP":L"HP",x+2,612,24,24,10.5f,dim,true);
+            a.text(value,x+24,612,65,24,11.5f,off?muted:keyTint,true);
+            zone(Dial,id,x,611,91,26);
+        }
+        group(409,169,L"Drive",driveOn,gold);
+        modes(a,character,415,160,gold);
+        knob(a,438,amount,L"Drive",gold);
+        knob(a,493,mix,L"Mix",gold);
+        knob(a,548,makeup,L"Trim",gold);
+        group(586,336,L"Compressor",compOn,ice);
+        a.text(L"STEREO LINK",801,485,116,24,10,dim,true);
         const wchar_t* labels[]={L"Thresh",L"Ratio",L"Attack",L"Release",L"Knee"};
-        for (int i=0;i<5;++i) knob(a,513+63*i,threshold+i,labels[i],ice);
-        knob(a,828,compMakeup,L"Makeup",ice);
-        group(873,186,L"Clip",clipOn,salmon);
-        modes(a,shape,950,101,salmon);
-        knob(a,920,ceiling,L"Thresh",salmon);
-        knob(a,1011,output,L"Output",salmon);
+        for (int i=0;i<5;++i) knob(a,616+55*i,threshold+i,labels[i],ice);
+        knob(a,891,compMakeup,L"Makeup",ice);
+        group(930,129,L"Clip",clipOn,salmon);
+        modes(a,shape,938,116,salmon);
+        knob(a,961,ceiling,L"Thresh",salmon);
+        knob(a,1023,output,L"Output",salmon);
     }
     void paintControls(Art a)
     {
@@ -803,16 +896,23 @@ private:
         header(a);
         flow(a);
         equalizer(a);
+        auto previous=a.g.Save();
+        a.g.TranslateTransform(0,extraHeight);
+        zoneOffset=extraHeight;
         controls(a);
+        zoneOffset=0;
         {
             Str tip=L"Drag stages to reorder    ·    Click to add a band    ·    Hold Ctrl or scroll for Q    ·    Shift  fine    ·    Alt  axis lock    ·    Right-click a band to remove";
-            if (v[bypass]>=.5) tip=L"Bypassed    ·    The original signal is passing through with latency compensation.";
+            if (drag.action==Grip) tip=L"Drag to resize the EQ graph. Double-click the grip to restore its default height.";
+            else if (v[bypass]>=.5) tip=L"Bypassed    ·    The original signal is passing through with latency compensation.";
             else if (typing>=0) tip=L"Enter a value, then press Enter to apply or Esc to cancel. Use k for kilohertz.";
             else if (drag.action==Slot) tip=L"Release to place the stage in the highlighted position.";
             else if (drag.action==Dial) tip=wide(specs[drag.id].title)+L"    ·    Shift for precision    ·    Ctrl-click to reset    ·    Double-click to type";
+            else if (drag.action==Nothing && !hint.empty()) tip=hint;
             a.text(tip,20,650,922,24,11.7f,dim,false,false);
-            a.text(L"DundaStrip   0.2.3",945,650,116,24,11,muted,true);
+            a.text(L"DundaStrip   0.3.1",945,650,116,24,11,muted,true);
         }
+        a.g.Restore(previous);
     }
     void draw(HDC dc)
     {
@@ -859,19 +959,21 @@ private:
     ULONG_PTR graphicsToken=0;
     int scope=scopeOut;
     Spectrum trace{};
-    double lightDb=0,holdUntil=0;
+    double lightDb[2]{},holdUntil[2]{};
+    float bottom=defaultBottom+defaultExtra,extraHeight=defaultExtra,startHeight=0,zoneOffset=0;
+    bool gateOpen=false;
     bool justPlaced=false;
     PeakDisplay inMeter,outMeter;
-    double driveMeter=0,compMeter=0,clipMeter=0,rate=48000;
+    double compMeter=0,rate=48000;
     Values v{};
     std::vector<Hit> zones;
     Hit drag{};
     Route route{};
-    int dest=0,side=0,selected=2,first=-1,second=-1,gesture1=-1,gesture2=-1;
+    int dest=0,side=0,selected=0,first=-1,second=-1,gesture1=-1,gesture2=-1;
     int typing=-1,axis=0;
     bool alt=false,ctrlDrag=false;
     float lastX=0,lastY=0,anchorX=0,anchorY=0;
-    Str typed;
+    Str typed,hint;
 };
 } // namespace
 

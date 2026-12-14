@@ -4,30 +4,31 @@
 
 [Download the Windows VST3](https://github.com/raphael-foliveira/DundaStrip/releases/latest) · [Installation](#installation) · [Controls](#graph-and-controls) · [Build from source](#rebuild-and-verify)
 
-Drag the high-pass filter, low-pass filter, two six-band EQs, Drive, and compressor into any of 720 orders. Input gain stays first and the output clipper stays last. Link individual EQ bands with opposite gains to shape which frequencies hit the saturator, or unlink them to tune the return curve independently.
+Drag the high-pass filter, low-pass filter, gate, two six-band EQs, Drive, and compressor into any of 5,040 orders. Input gain stays first and the output clipper stays last. Link individual EQ bands with opposite gains to shape which frequencies hit the saturator, or unlink them to tune the return curve independently.
 
 ![A linked bell on EQ A and its inverse on EQ B, with the high-pass, line drive and compressor enabled](Example.png)
 
 ## First listen
 
-On a drum loop, turn on **Drive** with the power switch. Leave **Line** selected and try 9 to 15 dB of drive. In **EQ A**, select point 3 and click **Inverse**. Drag it up around the body of the kick or the crack of the snare. The dashed curve shows the opposite gain in EQ B. Toggle Drive off and back on to hear what the pair is doing. At static settings with only linear stages in between, the two linked filters cancel. With Drive between them, the boosted range hits the saturator harder, and the second EQ shapes the resulting harmonics.
+On a drum loop, turn on **Drive** with the power switch. Leave **Line** selected and try 9 to 15 dB of drive. In **EQ A**, click the graph to add a point, then click the **⇄** button to link it. Drag the point up around the body of the kick or the crack of the snare. The dashed curve shows the opposite gain in EQ B. Toggle Drive off and back on to hear what the pair is doing. At static settings with only linear stages in between, the two linked filters cancel. With Drive between them, the boosted range hits the saturator harder, and the second EQ shapes the resulting harmonics.
 
-Try dragging **Comp** to the left of EQ A, then between EQ A and Drive. In the second position, the boost also influences the compressor's detector. For asymmetric shaping, click **Linked** to unlink the selected pair and change only the return EQ. The editor keeps the current curve when unlinking.
+Try dragging **Comp** to the left of EQ A, then between EQ A and Drive. In the second position, the boost also influences the compressor's detector. For asymmetric shaping, click **⇄** again to unlink the selected pair and change only the return EQ. The editor keeps the current curve when unlinking.
 
 ## Signal flow
 
 - Drag any middle tile to another position. Release to apply the preview. The small power icons bypass individual stages. Clicking an EQ tile also opens its graph.
-- Input gain and the final clipper keep their positions. The knob in the Input tile spans ±24 dB. The fixed output trim stays active when the clipper alone is off. The top-right power icon toggles the entire strip. Mint means active and amber means bypassed.
+- Input gain and the final clipper keep their positions. The knob in the Input tile spans ±24 dB. The **Ø** button beside it inverts the polarity of both input channels. The fixed output trim stays active when the clipper alone is off. The top-right power icon toggles the entire strip. Mint means active and amber means bypassed.
 - High-pass and low-pass move independently. The number above each knob selects 6, 12, 18 or 24 dB/octave. Each Butterworth filter has a −3 dB corner. Dotted blue shows the combined cut response even if the filters occupy different positions.
-- New instances have both EQs flat and the final hard clipper at 0 dBFS. The high-pass starts at 20 Hz and the low-pass at 22 kHz. Both filters, Drive, and Comp start off. Input and output trims start at unity. At low sample rates the actual filter corner is capped at 47% of the sample rate.
-- IN and OUT show sample peaks in dBFS after the respective trims. GR and CLIP show attenuation in dB. Positive output trim can exceed the clip threshold. This is a sample clipper, with no true-peak guarantee.
+- New instances have both EQs flat and the final hard clipper at 0 dBFS. The high-pass starts at 20 Hz and the low-pass at 22 kHz. Both filters, Gate, Drive, and Comp start off. Input and output trims start at unity. At low sample rates the actual filter corner is capped at 47% of the sample rate.
+- IN and OUT show sample peaks in dBFS after the respective trims. The compressor GR meter shows attenuation in dB. Positive output trim can exceed the clip threshold. This is a sample clipper, with no true-peak guarantee.
 
 ## Graph and controls
 
-Each EQ has six band slots with ±24 dB of gain per band. Slots 1, 3 and 5 are enabled at zero gain initially. Select any slot with its numbered button and use the adjacent power switch. The solid line is the selected EQ, the dashed line is the other EQ. The points show individual settings, so they can sit away from the total curve.
+Each EQ has six band slots with ±24 dB of gain per band. All twelve slots start disabled. Click anywhere on the graph to create the first point. Select any slot with its numbered button and use the adjacent power switch. The solid line is the selected EQ, the dashed line is the other EQ. The points show individual settings, so they can sit away from the total curve.
 
 | Gesture | Result |
 | --- | --- |
+| Drag the grip centered beneath the graph | Change the graph height in a resizable host. Double-click the grip to restore the tall default. The editor opens at 1080 × 814 and keeps the lower controls visible |
 | Drag a point | Frequency horizontally, gain vertically |
 | Press or release Ctrl during a drag | Hold Ctrl for vertical Q changes, release it for gain. Frequency remains horizontal and the mouse can stay down |
 | Wheel on a point / Ctrl-wheel | Q / gain |
@@ -41,21 +42,30 @@ Each EQ has six band slots with ±24 dB of gain per band. Slots 1, 3 and 5 are e
 | Ctrl-click a knob or numeric readout | Reset it to its default |
 | Double-click or right-click a numeric control | Type a value, e.g. 2k for 2000 Hz. Enter applies, Esc cancels |
 
-A linked pair shares frequency, shape, Q and band power with equal and opposite gains. **Inverse** uses the selected side as the source when both bands are enabled. Linking replaces the other side's settings. Edits from either graph work. While linked, automate EQ A in the DAW. EQ B follows it and ignores its own band automation until unlinked. Module power remains independent.
+A linked pair shares frequency, shape, Q and band power with equal and opposite gains. The **⇄** button turns gold while linked and uses the selected side as the source when both bands are enabled. Linking replaces the other side's settings. Edits from either graph work. While linked, automate EQ A in the DAW. EQ B follows it and ignores its own band automation until unlinked. Module power remains independent.
 
 ## Analyzer and metering
 
 **Analyzer** shows the stereo spectrum under the EQ curves. **In** reads the signal after input gain. **Out** reads the final output after trim and is selected when the editor opens. **Off** hides the spectrum and stops analysis. The display uses an 8192-sample Hann window and combines left and right power so opposite polarities remain visible. The blue fill spans −96 to 0 dBFS from bottom to top. The numbered vertical axis on the left refers to EQ gain.
 
-The **Drive GR** meter measures how many dB the waveshaper removes at the strongest point of attenuation on either channel. It includes Mix and excludes Trim, DC removal and the expanding half-cycle of Tube. The bar covers 18 dB and the number continues above that. The light holds peaks for 160 ms so you can spot brief transients. Neither measures perceived loudness.
+The **Drive** and **Clip** lights show the strongest attenuation on either channel and hold peaks for 160 ms. Drive includes Mix and excludes Trim, DC removal and the expanding half-cycle of Tube. Clip measures attenuation before output trim.
 
-| Drive light | Attenuation |
+| Drive and Clip lights | Attenuation |
 | --- | --- |
 | Dark | Below 0.01 dB |
 | Green | 0.01 to under 1 dB |
 | Yellow | 1 to under 3 dB |
 | Amber | 3 to under 6 dB |
 | Red | 6 dB or more |
+
+## Gate
+
+Gate starts bypassed, just after the two filters. Drag its tile anywhere between Input and Clip. The detector reads the signal at that position. A peak on either channel opens both, and the light turns green as audio passes.
+
+- **Thresh** sets the opening level from −90 to 0 dBFS. The closing threshold sits 3 dB lower to prevent chatter.
+- **Hold** keeps the gate open for 0 to 500 ms after the detector falls below the closing threshold. Each return above that threshold restarts the timer. Try 0 ms for a tight cutoff or increase it to let a snare ring before release. Ctrl-click resets Hold to 25 ms.
+- **Attack** sets the time to open 99% and **Release** sets the time to attenuate 60 dB after the hold. The defaults are 1 ms and 120 ms. The gate adds no latency.
+- The two **SC** fields filter only the internal detector at 12 dB/octave. Drag **HP** up to reject rumble or **LP** down to reject cymbal bleed. Double-click to type a frequency in Hz. Ctrl-click each field to switch it off. The endpoints of 20 Hz and 22 kHz represent Off.
 
 ## Processing
 
@@ -69,6 +79,10 @@ The **Drive GR** meter measures how many dB the waveshaper removes at the strong
 ## Updating
 
 **Moving from FlowStrip** — DundaStrip uses the same VST3 class IDs as the earlier FlowStrip builds. Close the DAW and move the old `FlowStrip.vst3` folder outside all scan paths before installing DundaStrip. Keep the old build and a backup of your session until you have checked recall in your host.
+
+Version 0.3.1 loads existing EQ band states and uses the original 25 ms hold for projects saved with 0.3.0. Projects from 0.2.3 and earlier open with Gate and polarity inversion off. Keep a backup before saving a project in 0.3.1 as earlier builds cannot read the new preset format.
+
+The original Signal flow parameter still orders the original six stages. Gate position selects one of seven insertion points. Automate both parameters when moving other stages across the gate.
 
 The state loader preserves the filter frequencies and finite compressor ratios saved in earlier builds, including 20:1. Check existing host automation in the top 5% of the Ratio knob's travel. That part now covers the extended ratio range, ending at ∞:1.
 

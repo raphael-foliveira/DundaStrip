@@ -6,12 +6,13 @@
 #include <vector>
 
 namespace dundastrip {
-enum Module { HP, LP, A, Drive, B, Comp };
-inline constexpr const char* modules[] = {"HP", "LP", "EQ A", "Drive", "EQ B", "Comp"};
-using Route = std::array<int, 6>;
+enum Module { HP, LP, A, Drive, B, Comp, Gate, moduleCount };
+inline constexpr const char* modules[] = {"HP", "LP", "EQ A", "Drive", "EQ B", "Comp", "Gate"};
+using Route = std::array<int, moduleCount>;
 
-// Factorial number system. A single parameter always describes a complete permutation.
-inline Route decode(int rank)
+// Keep all 720 normalized automation values for the original six stages.
+// A separate insertion index adds the gate without reinterpreting old sessions.
+inline Route decode(int rank,int slot=2)
 {
     Route pool{HP, LP, A, Drive, B, Comp}, result{};
     int step = 720;
@@ -22,14 +23,21 @@ inline Route decode(int rank)
         result[i] = pool[index];
         for (int j=index; j<5-i; ++j) pool[j] = pool[j+1];
     }
+    for (int i=6;i>slot;--i) result[i]=result[i-1];
+    result[slot]=Gate;
     return result;
 }
-inline int encode(Route r)
+inline int gateIndex(const Route& r)
 {
-    int rank = 0;
-    for (int i=0; i<6; ++i) {
-        rank *= 6-i;
-        for (int j=i+1; j<6; ++j) rank += r[j] < r[i];
+    return int(std::find(r.begin(),r.end(),Gate)-r.begin());
+}
+inline int encode(const Route& r)
+{
+    int rank = 0, remaining=6;
+    for (int i=0; i<moduleCount; ++i) {
+        if (r[i]==Gate) continue;
+        rank *= remaining--;
+        for (int j=i+1; j<moduleCount; ++j) rank += r[j] < r[i];
     }
     return rank;
 }
@@ -49,8 +57,11 @@ enum Param {
     bypass, inputGain, routing, hpOn, lpOn, aOn, driveOn, bOn, compOn,
     hpHz, hpSlope, lpHz, lpSlope, character, amount, mix, makeup,
     threshold, ratio, attack, release, knee, clipOn, shape, ceiling, output,
-    links, bands=links+6, compMakeup=bands+60, liveOS, renderOS, parameterCount
+    links, bands=links+6, compMakeup=bands+60, liveOS, renderOS,
+    polarity, gateOn, gateSlot, gateThreshold, gateAttack, gateRelease, gateHP, gateLP,
+    gateHold, parameterCount
 };
+constexpr int powerId(int module) { return module==Gate ? gateOn : hpOn+module; }
 enum Field { enabled, kind, hz, db, q };
 constexpr int band(int side,int n,int field=0) { return bands + (side*6+n)*5 + field; }
 using Values = std::array<double,parameterCount>;
@@ -64,6 +75,7 @@ struct Spec {
     bool log=false;
     std::vector<std::string> options;
     bool hasInfinity=false;
+    bool quadratic=false;
     int steps() const { return options.empty() ? 0 : int(options.size())-1; }
     double plain(double v) const {
         if (hasInfinity) {
@@ -72,11 +84,13 @@ struct Spec {
             double t=(v-ratioPivot)/(1-ratioPivot);
             return 1/((1-t)/pivotRatio+t/ratioEndpoint);
         }
+        if (quadratic) return low+v*v*(high-low);
         if (log) return low * std::pow(high/low,v);
         return steps() ? std::round(v*high) : low+v*(high-low);
     }
     double norm(double value) const {
         value = std::clamp(value,low,high);
+        if (quadratic) return std::sqrt((value-low)/(high-low));
         if (hasInfinity) {
             if (value<=pivotRatio) return std::log(value)/std::log(20.);
             double t=(1/pivotRatio-1/value)/(1/pivotRatio-1/ratioEndpoint);
@@ -99,12 +113,23 @@ inline const auto specs = [] {
     for (int i=0;i<720;++i) {
         std::string label;
         for (int m:decode(i)) {
+            if (m==Gate) continue;
             if (!label.empty()) label+=" > ";
             label+=modules[m];
         }
         routes.push_back(label);
     }
     choice(routing,"Signal flow",std::move(routes));
+    toggle(polarity,"Invert input polarity");
+    toggle(gateOn,"Gate enabled");
+    choice(gateSlot,"Gate position",{"1","2","3","4","5","6","7"},2);
+    s[gateThreshold]={"Gate threshold","dB",-90,0,-42};
+    s[gateAttack]={"Gate attack","ms",0.05,100,1,true};
+    s[gateHold]={"Gate hold","ms",0,500,25};
+    s[gateHold].quadratic=true; // Extra precision at short times, including zero.
+    s[gateRelease]={"Gate release","ms",5,2000,120,true};
+    s[gateHP]={"Gate sidechain high-pass","Hz",20,4000,20,true};
+    s[gateLP]={"Gate sidechain low-pass","Hz",100,22000,22000,true};
     for (int m=0;m<6;++m) toggle(hpOn+m,std::string(modules[m])+" enabled",m==A||m==B);
     s[hpHz]={"High-pass","Hz",10,4000,20,true};
     s[lpHz]={"Low-pass","Hz",300,22000,22000,true};
@@ -132,7 +157,7 @@ inline const auto specs = [] {
         for (int side=0;side<2;++side) {
             std::string prefix=(side?"B":"A")+std::to_string(n+1)+" ";
             int id=band(side,n);
-            toggle(id,prefix+"enabled",n==0||n==2||n==4);
+            toggle(id,prefix+"enabled");
             choice(id+kind,prefix+"shape",{"Bell","Low shelf","High shelf"});
             s[id+hz]={prefix+"frequency","Hz",20,20000,freqs[n],true};
             s[id+db]={prefix+"gain","dB",-24,24,0};
@@ -147,6 +172,9 @@ inline const Values defaults=[] {
     return v;
 }();
 inline double plain(int id, double value) { return specs[id].plain(value); }
+inline Route signalFlow(const Values& v) {
+    return decode(int(plain(routing,v[routing])),int(plain(gateSlot,v[gateSlot])));
+}
 inline double snap(int id, double value) {
     return specs[id].steps() ? specs[id].norm(plain(id,value)) : std::clamp(value,0.,1.);
 }

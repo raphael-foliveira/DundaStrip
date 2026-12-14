@@ -147,7 +147,11 @@ inline double compressionDb(double over,double slope,double width)
 
 struct Settings {
     Route order{};
-    std::array<bool,6> on{};
+    std::array<bool,moduleCount> on{};
+    Biquad keyHP{}, keyLP{};
+    bool highCut=false, lowCut=false;
+    double openAt=0,closeAt=0,rise=0,fall=0;
+    int holdSamples=0;
     bool dry=false, clipping=false, hard=false;
     std::array<Biquad,16> sections{};
     int mode=0;
@@ -158,8 +162,21 @@ struct Settings {
     {
         auto p=[&](int i){ return plain(i,v[i]); };
         dry=v[bypass]>=.5;
-        order=decode(int(p(routing)));
-        for (int i=0;i<6;++i) on[i]=v[hpOn+i]>=.5;
+        order=signalFlow(v);
+        for (int i=0;i<moduleCount;++i) on[i]=v[powerId(i)]>=.5;
+        if (on[Gate]) {
+            lowCut=v[gateHP]>0;
+            highCut=v[gateLP]<1;
+            if (lowCut) keyHP=butter(rate,p(gateHP),2,true)[0];
+            if (highCut) keyLP=butter(rate,p(gateLP),2,false)[0];
+            openAt=gain(p(gateThreshold));
+            closeAt=openAt*gain(-3);
+            // Match the original 25 ms truncation, allowing for round-off
+            // when an exact sample count passes through the quadratic taper.
+            holdSamples=int(rate*p(gateHold)*.001+1.e-8);
+            rise=1-std::exp(-4605.170186/(rate*p(gateAttack))); // 99% open
+            fall=1-std::exp(-6907.755279/(rate*p(gateRelease))); // -60 dB
+        }
         for (int i=0;i<2;++i) {
             auto c=butter(rate,p(hpHz+i*2),1+int(p(hpSlope+i*2)),i==0);
             sections[2*i]=c[0];
@@ -168,7 +185,7 @@ struct Settings {
                 sections[4+6*i+n]=i && v[links+n]>=.5 ? sections[4+n].inverse()
                     : bandSection(v,band(i,n),rate);
         }
-        in=gain(p(inputGain)); out=gain(p(output)); limit=gain(p(ceiling));
+        in=(v[polarity]>=.5?-1:1)*gain(p(inputGain)); out=gain(p(output)); limit=gain(p(ceiling));
         clipping=v[clipOn]>=.5; hard=v[shape]>=.5;
         mode=int(p(character)); drive=gain(p(amount)); wet=p(mix)*.01; trim=gain(p(makeup));
         os=int(p(offline?renderOS:liveOS));
@@ -181,7 +198,36 @@ struct Settings {
         rel=1-std::exp(-1000/(rate*p(release)));
     }
 };
-struct Peaks { double input=0, output=0, reduction=0, compression=0, saturation=0; };
+struct Peaks { double input=0, output=0, reduction=0, compression=0, saturation=0, openness=0; };
+
+struct NoiseGate {
+    FilterState hp[2]{}, lp[2]{};
+    int below=0;
+    bool open=false;
+    double envelope=0;
+
+    void process(Pair& x,int channels,const Settings& s,Peaks& peaks)
+    {
+        // Filter only the detector. Link after rectification, so out-of-phase
+        // channels cannot cancel and a hit on either side opens both.
+        double peak=0;
+        for (int c=0;c<channels;++c) {
+            double key=x[c];
+            if (s.lowCut) key=hp[c].process(key,s.keyHP); else hp[c]={};
+            if (s.highCut) key=lp[c].process(key,s.keyLP); else lp[c]={};
+            peak=std::max(peak,std::abs(key));
+        }
+        if (peak >= (open?s.closeAt:s.openAt)) {
+            open=true;
+            below=0;
+        } else if (open && below<s.holdSamples) ++below;
+        else open=false;
+        envelope+=(open?s.rise:s.fall)*((open?1.:0.)-envelope);
+        if (envelope<1.e-10) envelope=0;
+        peaks.openness=std::max(peaks.openness,envelope);
+        for (int c=0;c<channels;++c) x[c]*=envelope;
+    }
+};
 
 // All paths share a 20-sample group delay per shaper. Never renegotiate
 // latency while the host switches between playback and offline rendering.
@@ -265,6 +311,7 @@ struct Chain {
     Settings s;
     std::array<FilterState,16> filters[2];
     Shaper drive[2], clip[2];
+    NoiseGate gate;
     double gr=0;
     void clearResamplers() {
         // Keep the base-rate history, replace only the old-rate FIR residual.
@@ -285,6 +332,8 @@ struct Chain {
                 for (int c=0;c<channels;++c) x[c]=drive[c].process(x[c],s,fir,false,peaks);
             } else if (!s.on[m]) {
                 if (m==Comp) gr=0;
+            } else if (m==Gate) {
+                gate.process(x,channels,s,peaks);
             } else if (m==Comp) {
                 // Feed-forward, stereo-linked peak detector, exponential time
                 // constants on gain reduction in dB. No sidechain lookahead.
@@ -341,6 +390,7 @@ class Engine {
         }
         int previous=current.s.os;
         current.s.update(now,rate,offline);
+        if (!current.s.on[Gate]) current.gate={};
         if (current.s.os!=previous) current.clearResamplers();
     }
 public:
@@ -381,7 +431,7 @@ public:
         delay[pos]=x;
         pos=(pos+1)%latency;
         for (int c=0;c<channels;++c)
-            peaks.input=std::max(peaks.input,std::abs(x[c])*(current.s.dry?1:current.s.in));
+            peaks.input=std::max(peaks.input,std::abs(x[c]*inputScale()));
         Pair y=current.s.dry?dry:current.run(x,channels,fir,peaks);
         if (fade) {
             Peaks ignore;

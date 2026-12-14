@@ -34,6 +34,9 @@ int main()
     check(analyzer->beginBlock()==scopeOff,"disable capture");
     check(plain(band(0,0,db),0)==-24 && plain(band(1,5,db),1)==24,"EQ limits");
     Engine e;
+    for (int side=0;side<2;++side) for (int n=0;n<6;++n)
+        check(!defaults[band(side,n)],"empty EQ by default");
+    check(!defaults[gateOn] && !defaults[polarity],"new stages inactive");
     check(std::abs(plain(hpHz,defaults[hpHz])-20)<1e-8 &&
           std::abs(plain(lpHz,defaults[lpHz])-22000)<1e-8 &&
           !defaults[hpOn] && !defaults[lpOn],"filter defaults");
@@ -42,6 +45,12 @@ int main()
     for (double sr:{32000.,44100.,48000.,96000.,192000.}) {
         e.prepare(sr);
         auto v=defaults;
+        v[polarity]=1;
+        e.reset(v);
+        for (int i=0;i<=latency;++i)
+            check(e.process({.5,-.25},2)==(i<latency?Pair{}:Pair{-.5,.25}),"polarity");
+        check(e.peaks.input==.5,"inverted input metering");
+        v[polarity]=0;
         e.reset(v);
         for (int i=0;i<200;++i) {
             auto y=e.process(i==0?Pair{.5,-.25}:Pair{},2);
@@ -74,6 +83,75 @@ int main()
     }
     e.prepare(48000);
     auto v=defaults;
+    {
+        auto gate=defaults;
+        gate[gateOn]=1;
+        gate[gateThreshold]=specs[gateThreshold].norm(-20);
+        gate[gateRelease]=specs[gateRelease].norm(50);
+        Settings s;
+        s.update(gate,48000);
+        NoiseGate detector{};
+        Peaks peaks{};
+        auto feed=[&](double key,int length) {
+            Pair sample;
+            for(int i=0;i<length;++i) {
+                sample={.01,key};
+                detector.process(sample,2,s,peaks);
+            }
+            return sample;
+        };
+        check(feed(.09,4000)[0]==0,"closed below threshold");
+        auto opened=feed(-.11,48);
+        check(std::abs(opened[0]-.0099)<1e-9 && std::abs(opened[1]+.1089)<1e-9,"linked gate attack");
+        check(feed(.08,4000)[0]>.00999,"hysteresis");
+        check(feed(0,1200)[0]>.00999,"hold");
+        check(std::abs(feed(0,2400)[0]-.00001)<1e-10,"release");
+        check(feed(0,10000)[0]==0,"fully closes");
+        for (double rate:{44100.,48000.,96000.,192000.}) {
+            for (double ms:{0.,.5,25.,125.,500.}) {
+                auto timed=gate;
+                timed[gateHold]=specs[gateHold].norm(ms);
+                s.update(timed,rate);
+                const int samples=int(ms*rate/1000);
+                check(s.holdSamples==samples,"hold time conversion");
+                detector={};
+                feed(.2,1);
+                feed(0,samples);
+                check(detector.open,"gate stays open through hold");
+                feed(0,1);
+                check(!detector.open,"gate starts release after hold");
+            }
+        }
+        s.update(gate,48000);
+        feed(.2,1); feed(0,900); feed(.2,1); feed(0,1199);
+        check(detector.open,"a new peak restarts hold");
+        s.holdSamples=0;
+        feed(0,1);
+        check(!detector.open,"automation shortens a running hold");
+        auto filtered=[&](int id,double freq) {
+            auto p=gate;
+            p[id]=specs[id].norm(1000);
+            e.reset(p);
+            double maxLevel=0;
+            for(int i=0;i<18000;++i) {
+                double tone=.3*std::sin(2*pi*freq*i/48000);
+                Pair out=e.process({tone,.02},2);
+                if (i>16000) maxLevel=std::max(maxLevel,std::abs(out[1]));
+            }
+            return maxLevel;
+        };
+        check(filtered(gateHP,80)==0 && filtered(gateLP,9000)==0,"detector stop bands");
+        check(std::abs(filtered(gateHP,3000)-.02)<1.e-10 &&
+              std::abs(filtered(gateLP,300)-.02)<1.e-10,"detector passes key without filtering audio");
+        gate[driveOn]=1; gate[character]=1; gate[amount]=1;
+        for(int slot:{0,6}) {
+            gate[gateSlot]=specs[gateSlot].norm(slot);
+            e.reset(gate);
+            double out=0;
+            for (int i=0;i<2000;++i) out=e.process({.5,0},1)[0];
+            check(slot==0?out>.01:out==0,"gate before and after hard drive");
+        }
+    }
     check(v[liveOS]==0 && v[renderOS]==2./3,"native playback, 4x render");
     // 7 kHz at 48 kHz has a fifth harmonic that folds to 13 kHz.
     // Measure the alias in Drive before the final sample-ceiling guard.
@@ -181,8 +259,9 @@ int main()
     auto render=[&](Route order) {
         v=defaults;
         v[clipOn]=0; v[driveOn]=1;
-        v[links+2]=1; v[band(0,2,db)]=.9;
+        v[links+2]=v[band(0,2)]=1; v[band(0,2,db)]=.9;
         v[routing]=encode(order)/719.;
+        v[gateSlot]=gateIndex(order)/6.;
         e.reset(v);
         double power=0;
         for (int i=0;i<4800;++i) {
@@ -191,15 +270,16 @@ int main()
         }
         return power;
     };
-    check(render(decode(0))<.6*render(moveSlot(decode(0),3,4)),"emphasis around drive");
+    check(render(decode(0))<.6*render(moveSlot(decode(0),4,5)),"emphasis around drive");
     v=defaults;
     v[driveOn]=v[compOn]=v[hpOn]=v[lpOn]=1;
-    v[band(0,2,db)]=.8; v[links+2]=1;
-    for (int i=0;i<720;++i) {
-        auto route=decode(i);
-        check(encode(route)==i,"route roundtrip");
+    v[band(0,2,db)]=.8; v[links+2]=v[band(0,2)]=v[gateOn]=1;
+    for (int i=0;i<720;++i) for(int slot=0;slot<7;++slot) {
+        v[gateSlot]=slot/6.;
+        auto route=decode(i,slot);
+        check(encode(route)==i && gateIndex(route)==slot,"route roundtrip");
         std::sort(route.begin(),route.end());
-        check(route==decode(0),"route permutation");
+        check(route==decode(0,6),"route permutation");
         v[routing]=i/719.; v[character]=(i%4)/3.;
         e.set(v);
         for (int j=0;j<750;++j) {
@@ -211,5 +291,5 @@ int main()
     e.reset(v);
     for (int i=0;i<200;++i)
         check(e.process({2,-3},2)==(i<40?Pair{}:Pair{2,-3}),"delayed bypass");
-    std::puts("720 routes, filter slopes, EQ, stereo, clip, bypass passed");
+    std::puts("5040 routes, gate, polarity, filter slopes, EQ, stereo, clip, bypass passed");
 }

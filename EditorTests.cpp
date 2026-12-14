@@ -20,6 +20,16 @@ void require(bool ok,const char* name)
     if (!ok) { std::fprintf(stderr,"Failed: %s\n",name); std::exit(1); }
 }
 
+struct TestFrame : IPlugFrame {
+    uint32 PLUGIN_API addRef() override { return 1; }
+    uint32 PLUGIN_API release() override { return 1; }
+    tresult PLUGIN_API queryInterface(const TUID,void** out) override { *out=nullptr; return kNoInterface; }
+    tresult PLUGIN_API resizeView(IPlugView* view,ViewRect* size) override {
+        if (view->checkSizeConstraint(size)!=kResultTrue) return kResultFalse;
+        return view->onSize(size);
+    }
+};
+
 int wmain(int argc,wchar_t** argv)
 {
     require(argc>=2,"binary path");
@@ -49,7 +59,7 @@ int wmain(int argc,wchar_t** argv)
     auto state=[](int version,Values values) {
         auto stream=owned(new MemoryStream);
         stream->write(&version,sizeof(version),nullptr);
-        stream->write(values.data(),sizeof(double)*(version==1?int(compMakeup):version==2?int(liveOS):int(parameterCount)),nullptr);
+        stream->write(values.data(),sizeof(double)*(version==1?int(compMakeup):version==2?int(liveOS):version<5?int(polarity):version==5?int(gateHold):int(parameterCount)),nullptr);
         stream->seek(0,IBStream::kIBSeekSet,nullptr);
         return stream;
     };
@@ -69,7 +79,16 @@ int wmain(int argc,wchar_t** argv)
     require(ctl->setComponentState(state(3,legacy))==kResultOk &&
             std::abs(plain(ratio,val(ratio))-20.)<1.e-8 &&
             val(hpHz)==legacy[hpHz] && val(lpHz)==legacy[lpHz],"preserve v3 filters and 20:1");
-    require(ctl->setComponentState(state(4,defaults))==kResultOk,"v4 load");
+    legacy[band(0,4)]=1;
+    legacy[routing]=513/719.;
+    require(ctl->setComponentState(state(4,legacy))==kResultOk &&
+            val(band(0,4))==1 && val(routing)==legacy[routing] &&
+            val(gateOn)==0 && val(polarity)==0,"v4 keeps active bands and route");
+    legacy[gateOn]=1;
+    legacy[gateRelease]=.34;
+    require(ctl->setComponentState(state(5,legacy))==kResultOk && val(gateOn)==1 &&
+            val(gateRelease)==.34 && std::abs(plain(gateHold,val(gateHold))-25)<1.e-8,"v5 fixed hold");
+    require(ctl->setComponentState(state(6,defaults))==kResultOk,"v6 load");
     String128 label{};
     double normalized=0;
     require(ctl->getParamStringByValue(ratio,1,label)==kResultOk &&
@@ -77,7 +96,7 @@ int wmain(int argc,wchar_t** argv)
             normalized==1.,"host infinity readout");
     require(ctl->getParameterCount()==parameterCount,"count");
     auto view=ctl->createView(ViewType::kEditor);
-    HWND parent=CreateWindowExW(0,L"STATIC",L"Host",WS_POPUP,0,0,1080,682,nullptr,nullptr,nullptr,nullptr);
+    HWND parent=CreateWindowExW(0,L"STATIC",L"Host",WS_POPUP,0,0,1080,814,nullptr,nullptr,nullptr,nullptr);
     require(parent && view && view->attached(parent,kPlatformTypeHWND)==kResultOk,"attach");
     auto child=GetWindow(parent,GW_CHILD);
     require(child,"child");
@@ -104,15 +123,51 @@ int wmain(int argc,wchar_t** argv)
     };
     auto click=[&](int x,int y){drag(x,y,x,y);};
     render(argc>2?argv[2]:nullptr);
+    auto viewHeight=[&](){ ViewRect size{}; view->getSize(&size); return size.getHeight(); };
+    require(viewHeight()==814,"tall EQ by default");
+    TestFrame frame;
+    view->setFrame(&frame);
+    click(192,629);
+    require(val(gateOn)==1,"shifted controls");
+    click(540,388);
+    require(val(band(0,0))==1 && val(band(0,0,db))==.5,"expanded graph mapping");
+    SendMessageW(child,WM_RBUTTONDOWN,0,MAKELPARAM(540,388));
+    render();
+    drag(540,587,540,675);
+    require(viewHeight()==902,"resize graph by grip");
+    SendMessageW(child,WM_LBUTTONDBLCLK,0,MAKELPARAM(540,675));
+    render();
+    require(viewHeight()==814,"reset grip");
+    drag(314,696,314,716);
+    require(val(gateHold)<defaults[gateHold],"hold dial on tall layout");
+    drag(314,696,314,696,MK_CONTROL);
+    require(val(gateHold)==defaults[gateHold],"hold reset");
+    drag(540,587,540,455);
+    require(viewHeight()==682,"compact graph");
+    require(ctl->setParamNormalized(band(0,0,hz),defaults[band(0,0,hz)])==kResultOk,"reset test frequency");
+    SendMessageW(child,WM_TIMER,1,0);
+    render();
+    click(140,105);
+    require(val(polarity)==1 && val(inputGain)==.5,"invert input");
+    click(140,105);
+    drag(209,564,209,549);
+    drag(273,564,273,570);
+    drag(314,564,314,538);
+    require(val(gateHold)>defaults[gateHold],"adjust gate hold");
+    drag(369,564,369,543);
+    drag(241,624,241,583);
+    drag(321,624,321,649);
+    require(val(gateThreshold)>defaults[gateThreshold] && val(gateAttack)<defaults[gateAttack] &&
+            val(gateRelease)>defaults[gateRelease] && val(gateHP)>0 && val(gateLP)<1,"gate controls");
     click(1037,35);
     require(val(bypass)==1,"icon bypass");
     click(1037,35);
     require(val(bypass)==0,"icon active");
-    drag(576,566,576,369);
+    drag(660,566,660,369);
     require(val(ratio)==1,"ratio reaches infinity");
-    drag(576,566,576,566,MK_CONTROL);
+    drag(660,566,660,566,MK_CONTROL);
     require(val(ratio)==defaults[ratio],"ratio reset");
-    SendMessageW(child,WM_LBUTTONDBLCLK,0,MAKELPARAM(576,566));
+    SendMessageW(child,WM_LBUTTONDBLCLK,0,MAKELPARAM(660,566));
     for (wchar_t c:std::wstring(L"inf")) SendMessageW(child,WM_CHAR,c,0);
     SendMessageW(child,WM_KEYDOWN,VK_RETURN,0);
     require(val(ratio)==1,"typed infinity");
@@ -120,13 +175,17 @@ int wmain(int argc,wchar_t** argv)
     require(val(inputGain)>.5,"input knob");
     drag(46,106,46,106,MK_CONTROL);
     require(val(inputGain)==.5,"input knob reset");
-    drag(740,106,213,106);
-    require(decode(int(plain(routing,ctl->getParamNormalized(routing))))[0]==B,"reorder");
-    drag(213,106,740,106);
-    require(ctl->getParamNormalized(routing)==0,"restore order");
+    drag(802,106,220,106);
+    require(decode(int(plain(routing,val(routing))),int(plain(gateSlot,val(gateSlot))))[0]==B,"reorder");
+    drag(220,106,802,106);
+    require(val(routing)==0 && val(gateSlot)==defaults[gateSlot],"restore order");
+    drag(450,106,220,106);
+    require(val(gateSlot)==0 && val(routing)==0,"move gate to start");
+    drag(220,106,450,106);
     click(62,175);
-    click(984,175);
-    require(ctl->getParamNormalized(links+2)==1,"link");
+    click(283,175); click(439,175);
+    click(1017,175);
+    require(val(links+2)==1 && val(band(0,2))==1,"link");
     drag(542,322,604,268);
     require(ctl->getParamNormalized(band(0,2,db))>.7,"drag node");
     drag(604,268,604,236,MK_CONTROL);
@@ -144,15 +203,17 @@ int wmain(int argc,wchar_t** argv)
     render();
     click(136,175);
     drag(604,376,604,370);
-    click(980,175);
+    click(1017,175);
     require(std::abs(ctl->getParamNormalized(band(1,2,db))+ctl->getParamNormalized(band(0,2,db))-1)<1e-8,"unlink");
     click(55,175);
-    click(980,175);
-    click(226,500); click(499,500); click(39,529);
-    drag(828,566,828,548);
+    click(1017,175);
+    click(428,497); click(605,497); click(37,526);
+    drag(884,566,884,548);
     require(val(compMakeup)>defaults[compMakeup],"makeup knob");
     require(ctl->getParamNormalized(hpOn)==1 && ctl->getParamNormalized(driveOn)==1 &&
             ctl->getParamNormalized(compOn)==1,"toggles");
+    click(211,175); click(439,175);
+    click(355,175); click(439,175);
     drag(244,322,257,342);
     drag(836,322,810,293);
     click(355,361);
@@ -164,10 +225,10 @@ int wmain(int argc,wchar_t** argv)
     require(val(band(0,1,kind))==0 && val(band(0,3,kind))==.5 && val(band(0,5,kind))==1,"automatic bell and shelves");
     require(val(band(0,5))==1,"all slots populated");
     click(282,175);
-    drag(920,566,920,620);
+    drag(961,566,961,620);
     Values patch{};
     for (int i=0;i<parameterCount;++i) patch[i]=val(i);
-    require(component->setState(state(4,patch))==kResultOk,"processor state");
+    require(component->setState(state(6,patch))==kResultOk,"processor state");
     auto saved=owned(new MemoryStream);
     require(component->getState(saved)==kResultOk,"save preset");
     saved->seek(0,IBStream::kIBSeekSet,nullptr);
@@ -205,7 +266,11 @@ int wmain(int argc,wchar_t** argv)
     click(821,44); run(16); // off
     click(886,44); run(24); // input
     click(951,44); run(40); // output
+    render(argc>4?argv[4]:nullptr);
+    SendMessageW(child,WM_LBUTTONDBLCLK,0,MAKELPARAM(540,455));
+    require(viewHeight()==814,"restore tall EQ");
     render(argc>3?argv[3]:nullptr);
+    view->setFrame(nullptr);
     audio->setProcessing(false);
     component->setActive(false);
     ViewRect box(0,0,880,420);

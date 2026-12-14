@@ -9,7 +9,7 @@
 
 namespace dundastrip {
 
-struct MeterReading { double reduction, input, output, compression, saturation; };
+struct MeterReading { double reduction, input, output, compression, saturation, openness; };
 
 // Sample peak in dBFS. Fast attack, 30 dB/s fall, separate held readout.
 struct PeakDisplay {
@@ -51,7 +51,7 @@ private:
     std::atomic<int> available{scopeOff};
     std::atomic<double> sampleRate {48000.0};
     std::atomic<float> clipReduction {0.0f};
-    std::atomic<float> inputPeak {0}, outputPeak {0}, compPeak {0}, drivePeak {0};
+    std::atomic<float> inputPeak {0}, outputPeak {0}, compPeak {0}, drivePeak {0}, gatePeak {0};
 };
 
 } // namespace dundastrip

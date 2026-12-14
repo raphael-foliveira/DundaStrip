@@ -28,12 +28,13 @@ static bool readState(IBStream* state, Values& values)
         return false;
     IBStreamer stream(state, kLittleEndian);
     int32 version = 0;
-    if (!stream.readInt32(version) || (version<1 || version>4))
+    if (!stream.readInt32(version) || (version<1 || version>6))
         return false;
     values=defaults;
     // Older presets used fixed 2x on both nonlinear stages.
     if (version<3) values[liveOS]=values[renderOS]=1./3;
-    const int count=version==1?int(compMakeup):version==2?int(liveOS):int(parameterCount);
+    const int count=version==1?int(compMakeup):version==2?int(liveOS):
+                    version<5?int(polarity):version==5?int(gateHold):int(parameterCount);
     for (int i=0;i<count;++i) {
         double value;
         if (!stream.readDouble(value) || !std::isfinite(value))
@@ -101,6 +102,7 @@ public:
                         reply->setMessageID(clipMeterResponse);
                         attributes->setFloat("Reduction", peakReduction.exchange(0.0f, std::memory_order_relaxed));
                         attributes->setFloat("Drive",drivePeak.exchange(0,std::memory_order_relaxed));
+                        attributes->setFloat("Gate",gatePeak.exchange(0,std::memory_order_relaxed));
                         attributes->setFloat("Comp", compPeak.exchange(0, std::memory_order_relaxed));
                         attributes->setFloat("Input", inputPeak.exchange(0, std::memory_order_relaxed));
                         attributes->setFloat("Output", outputPeak.exchange(0, std::memory_order_relaxed));
@@ -142,6 +144,7 @@ public:
     tresult PLUGIN_API setProcessing(TBool processing) override
     {
         drivePeak.store(0,std::memory_order_relaxed);
+        gatePeak.store(0,std::memory_order_relaxed);
         compPeak.store(0, std::memory_order_relaxed);
         peakReduction.store(0.0f, std::memory_order_relaxed);
         inputPeak.store(0, std::memory_order_relaxed);
@@ -157,7 +160,7 @@ public:
             return kInvalidArgument;
         IBStreamer stream(state, kLittleEndian);
         const auto values = snapshot();
-        return stream.writeInt32(4) && stream.writeDoubleArray(values.data(), parameterCount)
+        return stream.writeInt32(6) && stream.writeDoubleArray(values.data(), parameterCount)
             ? kResultOk : kResultFalse;
     }
 
@@ -284,6 +287,7 @@ private:
         };
         publish(peakReduction,engine.peaks.reduction);
         publish(drivePeak,engine.peaks.saturation);
+        publish(gatePeak,engine.peaks.openness);
         publish(compPeak,engine.peaks.compression);
         publish(inputPeak,engine.peaks.input);
         publish(outputPeak,engine.peaks.output);
@@ -309,7 +313,7 @@ private:
     std::atomic<double> analysisRate{48000};
     AtomicValues parameters;
     std::atomic<float> peakReduction {0.0f};
-    std::atomic<float> inputPeak {0}, outputPeak {0}, compPeak {0}, drivePeak {0};
+    std::atomic<float> inputPeak {0}, outputPeak {0}, compPeak {0}, drivePeak {0}, gatePeak {0};
 };
 
 class ControlParameter final : public RangeParameter {
@@ -387,6 +391,8 @@ tresult PLUGIN_API Controller::notify(IMessage* message)
                 clipReduction.store(static_cast<float>(std::clamp(peak, 0.0, 1.0)), std::memory_order_relaxed);
                 if (attributes->getFloat("Drive",peak)==kResultOk && std::isfinite(peak))
                     drivePeak.store(static_cast<float>(std::clamp(peak,0.,1.)),std::memory_order_relaxed);
+                if (attributes->getFloat("Gate",peak)==kResultOk && std::isfinite(peak))
+                    gatePeak.store(static_cast<float>(std::clamp(peak,0.,1.)),std::memory_order_relaxed);
                 if (attributes->getFloat("Comp",peak)==kResultOk && std::isfinite(peak))
                     compPeak.store(static_cast<float>(peak),std::memory_order_relaxed);
                 if (attributes->getFloat("Input", peak) == kResultOk && std::isfinite(peak))
@@ -416,7 +422,8 @@ MeterReading Controller::pollMeters(int mode)
             inputPeak.exchange(0, std::memory_order_relaxed),
             outputPeak.exchange(0, std::memory_order_relaxed),
             compPeak.exchange(0, std::memory_order_relaxed),
-            drivePeak.exchange(0,std::memory_order_relaxed)};
+            drivePeak.exchange(0,std::memory_order_relaxed),
+            gatePeak.exchange(0,std::memory_order_relaxed)};
 }
 
 tresult PLUGIN_API Controller::setComponentState(IBStream* state)
@@ -439,8 +446,8 @@ tresult PLUGIN_API Controller::setParamNormalized(ParamID id,ParamValue value)
 
 BEGIN_FACTORY_DEF("DundasDSP", "", "")
 DEF_CLASS2(INLINE_UID_FROM_FUID(dundastrip::processorId), PClassInfo::kManyInstances, kVstAudioEffectClass,
-           "DundaStrip", Vst::kDistributable, "Fx|Channel Strip", "0.2.3", kVstVersionString,
+           "DundaStrip", Vst::kDistributable, "Fx|Channel Strip", "0.3.1", kVstVersionString,
            dundastrip::Processor::create)
 DEF_CLASS2(INLINE_UID_FROM_FUID(dundastrip::controllerId), PClassInfo::kManyInstances, kVstComponentControllerClass,
-           "DundaStrip Controller", 0, "", "0.2.3", kVstVersionString, dundastrip::Controller::create)
+           "DundaStrip Controller", 0, "", "0.3.1", kVstVersionString, dundastrip::Controller::create)
 END_FACTORY
