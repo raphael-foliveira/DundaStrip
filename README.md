@@ -14,7 +14,9 @@ On a drum loop, leave both EQs flat and switch on **Drive**. Choose **Soft** in 
 
 ## Drive emphasis
 
-The two fields at the bottom of Drive set the high shelf frequency (100 Hz to 16 kHz) and gain (±18 dB). Both accept dragging, mouse wheel, Shift for fine adjustments, double-click to type and Ctrl-click to reset. **Emph** toggles both shelves together and retains your values. New instances start at 0 dB and 3.50 kHz.
+The two fields at the bottom of Drive set the high shelf frequency (100 Hz to 16 kHz) and gain (±24 dB). Both accept dragging, mouse wheel, Shift for fine adjustments, double-click to type and Ctrl-click to reset. **Emph** toggles both shelves together and retains your values. New instances start at 0 dB and 3.50 kHz.
+
+Positive emphasis pushes bright sounds into saturation earlier. All frequencies share the same shaper, so a strong cymbal hit can also reduce the bass underneath it. For extreme settings, start with Drive low and bring it up while listening to the full mix.
 
 A +6 dB shelf before saturation gets a matching −6 dB shelf afterwards, with the same frequency and a fixed Q of 0.707. The shelves run at the selected internal sample rate for all four modes and travel with Drive. The frequency is capped at 45% of the host sample rate. The inverse shelf acts on the difference the shaper creates, preserving the dry path. This cancels the linear EQ change while leaving the effect of saturation audible. Drive Mix and Trim follow the shelf pair.
 
@@ -30,25 +32,39 @@ Use EQ A and EQ B for broader tone shaping. For example, cut a boxy resonance be
 
 ## Graph and controls
 
-Each EQ has six band slots with ±24 dB of gain per band. All twelve slots start disabled. Click anywhere on the graph to create the first point. Select any slot with its numbered button and use the adjacent power switch. The solid line shows the selected EQ. Its curve dims when bypassed so you can still edit it. The dashed line shows the other EQ only when that stage is active. The points show individual settings, so they can sit away from the total curve.
+Each EQ has six band slots. All twelve slots start disabled. Click anywhere on the graph to create the first point. Select any slot with its numbered button and use the adjacent power switch. The solid line shows the selected EQ. Its curve dims when bypassed so you can still edit it. The dashed line shows the other EQ only when that stage is active. The points show individual settings, so they can sit away from the total curve.
+
+Click empty graph space to create a band. The click position picks its initial shape. You can change it in the band menu above the graph. Dragging across a boundary keeps the chosen shape.
+
+| Click frequency | At or above 0 dB | Below 0 dB |
+| --- | --- | --- |
+| Below 100 Hz | Low shelf | High-pass |
+| 100 Hz to 10 kHz | Bell | Bell |
+| Above 10 kHz | High shelf | Low-pass |
+
+Bells start at Q 1. Shelves and pass filters start at Q 0.707. Bells and shelves offer ±24 dB gain. For **High-pass** and **Low-pass**, click or scroll the slope field to choose 6, 12, 18 or 24 dB/octave. Ctrl-click resets the slope to 12 dB/octave. Each band has its own setting, independent of the separate filter modules.
+
+At 12, 18 or 24 dB/octave, drag the point up or down to adjust resonance (Q 0.25–12). Q 0.707 gives a smooth Butterworth roll-off. Q 2 gives a 6 dB boost at the cutoff. At 6 dB/octave the filter has no resonance and the Q control is disabled. Switching back to a steeper slope restores Q. Switching back to a bell or shelf restores its stored gain.
 
 | Gesture | Result |
 | --- | --- |
 | Drag the grip centered beneath the graph | Change the graph height in a resizable host. Double-click the grip to restore the tall default. The editor opens at 1080 × 814 and keeps the lower controls visible |
-| Drag a point | Frequency horizontally, gain vertically |
-| Press or release Ctrl during a drag | Hold Ctrl for vertical Q changes, release it for gain. Frequency remains horizontal and the mouse can stay down |
-| Wheel on a point / Ctrl-wheel | Q / gain |
+| Drag a point | Frequency horizontally, gain vertically. High-pass and low-pass use vertical movement for Q |
+| Press or release Ctrl during a drag | On bells and shelves, hold Ctrl for vertical Q changes, release it for gain. Frequency remains horizontal and the mouse can stay down |
+| Wheel on a point / Ctrl-wheel | Q / gain. Both adjust Q on high-pass and low-pass bands |
 | Hold Shift | Fine adjustment |
 | Hold Alt while starting a point drag | Lock to the first axis moved |
-| Alt-click / Ctrl+Alt-click a point | Bypass the band / cycle bell and shelf shapes |
+| Alt-click / Ctrl+Alt-click a point | Bypass the band / cycle through all five shapes |
 | Right-click a point or use Delete | Disable that band. Its numbered slot retains the settings |
-| Click or click-drag empty graph space | Use the first disabled slot. Below 50 Hz creates a low shelf, above 10 kHz a high shelf, and the rest creates a bell. Moving it later preserves its shape |
-| Double-click a point | Type frequency, then Tab through gain and Q |
+| Click or click-drag empty graph space | Use the first disabled slot. The initial click determines the shape |
+| Double-click a point | Type frequency, then Tab through the available gain and Q fields |
 | Drag a knob or a numeric readout vertically | Adjust its value |
 | Ctrl-click a knob or numeric readout | Reset it to its default |
 | Double-click or right-click a numeric control | Type a value, e.g. 2k for 2000 Hz. Enter applies, Esc cancels |
 
 ## Analyzer and metering
+
+**IN** and **OUT** share a scale from −60 to +6 dBFS. Each segment spans 3 dB. A thin marker holds each peak for 0.8 seconds, and the bar turns red when the held peak exceeds 0 dBFS. The compressor’s **GR** scale runs from 0 to 18 dB of reduction, with one segment per dB and labels every 3 dB.
 
 **Analyzer** shows the stereo spectrum under the EQ curves. **In** reads the signal after input gain. **Out** reads the final output after trim and is selected when the editor opens. **Off** hides the spectrum and stops analysis. The display uses an 8192-sample Hann window and combines left and right power so opposite polarities remain visible. The blue fill spans −96 to 0 dBFS from bottom to top. The numbered vertical axis on the left refers to EQ gain.
 
@@ -81,6 +97,8 @@ Gate starts bypassed, just after the two filters. Drag its tile anywhere between
 - Mono and stereo, 32-bit and 64-bit sample buffers are supported. The host saves routing and effect parameters. The editor is resizable in hosts supporting VST3 resizing.
 
 ## Updating
+
+Version 0.5.0 preserves the saved dB value of Drive emphasis from 0.4.0 and the existing bell and shelf shape values. Check any DAW automation of emphasis gain. Normalized envelopes now cover ±24 dB, so a point that previously gave +9 dB can give +12 dB. Save a copy of your session before updating, as earlier versions cannot load the new state format.
 
 **Moving from FlowStrip** — DundaStrip uses the same VST3 class IDs as the earlier FlowStrip builds. Close the DAW and move the old `FlowStrip.vst3` folder outside all scan paths before installing DundaStrip. Keep the old build and a backup of your session until you have checked recall in your host.
 

@@ -112,7 +112,13 @@ void designFir(std::array<double, taps>& fir)
 
 using Pair=std::array<double,2>;
 using Cut=std::array<Biquad,2>;
-inline Cut butter(double rate,double freq,int order,bool hp)
+inline Biquad passSection(double k,double damping,bool hp)
+{
+    double norm=1/(1+k*damping+k*k);
+    double b=(hp?1:k*k)*norm;
+    return {b,hp?-2*b:2*b,b,2*(k*k-1)*norm,(1-k*damping+k*k)*norm};
+}
+inline Cut passSections(double rate,double freq,int order,bool hp,double resonance=smoothQ)
 {
     const double k=std::tan(pi*std::min(rate*.47,freq)/rate);
     Cut c{};
@@ -123,19 +129,27 @@ inline Cut butter(double rate,double freq,int order,bool hp)
     // Conjugate Butterworth pole pairs, lowest Q first.
     for (int j=0;j<order/2;++j) {
         double damping=2*std::sin(pi*(2*(order/2-j)-1)/(2*order));
-        double norm=1/(1+k*damping+k*k);
-        double b=(hp?1:k*k)*norm;
-        c[order%2+j]={b,hp?-2*b:2*b,b,2*(k*k-1)*norm,(1-k*damping+k*k)*norm};
+        // Keep the Butterworth pole ratios at the neutral setting. Adjust
+        // only the last pair so the cascade's gain at cutoff equals Q.
+        if (j==order/2-1) damping*=smoothQ/resonance;
+        c[order%2+j]=passSection(k,damping,hp);
     }
     return c;
 }
-inline Biquad bandSection(const Values& v,int id,double rate)
+inline Cut butter(double rate,double freq,int order,bool hp)
 {
-    if (v[id]<.5 || v[id+db]==.5) return {};
+    return passSections(rate,freq,order,hp);
+}
+inline Cut bandSections(const Values& v,int id,double rate)
+{
+    if (v[id]<.5) return {};
+    auto type=bandShape(v,id);
+    if (!isPass(type) && v[id+db]==.5) return {};
     double f=std::min(.47*rate,plain(id+hz,v[id+hz]));
-    double g=plain(id+db,v[id+db]), width=plain(id+q,v[id+q]);
-    int type=int(plain(id+kind,v[id+kind]));
-    return type==0 ? bellSection(rate,f,g,width) : shelfSection(rate,f,g,width,type==1);
+    double width=plain(id+q,v[id+q]);
+    if (isPass(type)) return passSections(rate,f,bandOrder(v,id),type==HighPass,width);
+    double g=plain(id+db,v[id+db]);
+    return {type==Bell ? bellSection(rate,f,g,width) : shelfSection(rate,f,g,width,type==LowShelf),{}};
 }
 inline double compressionDb(double over,double slope,double width)
 {
@@ -153,7 +167,8 @@ struct Settings {
     double openAt=0,closeAt=0,rise=0,fall=0;
     int holdSamples=0;
     bool dry=false, clipping=false, hard=false;
-    std::array<Biquad,16> sections{};
+    static constexpr int eqSize=12, sectionCount=4+2*eqSize;
+    std::array<Biquad,sectionCount> sections{};
     int mode=0;
     int os=0;
     bool emphasize=false;
@@ -183,8 +198,12 @@ struct Settings {
             auto c=butter(rate,p(hpHz+i*2),1+int(p(hpSlope+i*2)),i==0);
             sections[2*i]=c[0];
             sections[2*i+1]=c[1];
-            for (int n=0;n<6;++n)
-                sections[4+6*i+n]=bandSection(v,band(i,n),rate);
+            for (int n=0;n<6;++n) {
+                auto pair=bandSections(v,band(i,n),rate);
+                int offset=4+eqSize*i+2*n;
+                sections[offset]=pair[0];
+                sections[offset+1]=pair[1];
+            }
         }
         in=(v[polarity]>=.5?-1:1)*gain(p(inputGain)); out=gain(p(output)); limit=gain(p(ceiling));
         clipping=v[clipOn]>=.5; hard=v[shape]>=.5;
@@ -325,7 +344,7 @@ struct Shaper {
 
 struct Chain {
     Settings s;
-    std::array<FilterState,16> filters[2];
+    std::array<FilterState,Settings::sectionCount> filters[2];
     Shaper drive[2], clip[2];
     NoiseGate gate;
     double gr=0;
@@ -365,11 +384,17 @@ struct Chain {
                 for (int c=0;c<channels;++c) x[c]*=g;
                 peaks.compression=std::max(peaks.compression,gr);
             } else {
-                int start=m==HP?0:m==LP?2:m==A?4:10;
-                int end=start+(m<=LP?2:6);
-                for (int c=0;c<channels;++c)
-                    for (int i=start;i<end;++i)
-                        x[c]=filters[c][i].process(x[c],s.sections[i]);
+                int start=m==HP?0:m==LP?2:m==A?4:4+Settings::eqSize;
+                int end=start+(m<=LP?2:Settings::eqSize);
+                for (int i=start;i<end;++i) {
+                    const auto& b=s.sections[i];
+                    if (b.b0==1 && b.b1==0 && b.a1==0 && b.b2==0 && b.a2==0) {
+                        filters[0][i]=filters[1][i]={};
+                        continue;
+                    }
+                    for (int c=0;c<channels;++c)
+                        x[c]=filters[c][i].process(x[c],b);
+                }
             }
         }
         for (int c=0;c<channels;++c) x[c]=clip[c].process(x[c],s,fir,true,peaks)*s.out;

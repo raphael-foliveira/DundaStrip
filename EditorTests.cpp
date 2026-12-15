@@ -60,7 +60,7 @@ int wmain(int argc,wchar_t** argv)
         auto stream=owned(new MemoryStream);
         stream->write(&version,sizeof(version),nullptr);
         const int count=version==1?int(compMakeup):version==2?int(liveOS):version<5?int(polarity):
-                        version==5?int(gateHold):version==6?int(emphasisGain):int(parameterCount);
+                        version==5?int(gateHold):version==6?int(emphasisGain):version==7?int(bandSlopes):int(parameterCount);
         stream->write(values.data(),sizeof(double)*count,nullptr);
         stream->seek(0,IBStream::kIBSeekSet,nullptr);
         return stream;
@@ -109,7 +109,14 @@ int wmain(int argc,wchar_t** argv)
                 (info.flags&ParameterInfo::kIsHidden) && !(info.flags&ParameterInfo::kCanAutomate),
                 "removed automation slots stay hidden");
     }
-    require(ctl->setComponentState(state(7,defaults))==kResultOk,"v7 load");
+    for (double value:{0.,.25,.5,.75,1.}) {
+        legacy=defaults;
+        legacy[emphasisGain]=value;
+        require(ctl->setComponentState(state(7,legacy))==kResultOk &&
+                plain(emphasisGain,val(emphasisGain))==36*value-18 &&
+                val(bandSlopes)==1./3,"v7 emphasis and slope migration");
+    }
+    require(ctl->setComponentState(state(8,defaults))==kResultOk,"v8 load");
     String128 label{};
     double normalized=0;
     require(ctl->getParamStringByValue(ratio,1,label)==kResultOk &&
@@ -155,6 +162,12 @@ int wmain(int argc,wchar_t** argv)
         render();
     };
     auto click=[&](int x,int y){drag(x,y,x,y);};
+    auto wheel=[&](int x,int y,int step) {
+        POINT pt{x,y};
+        ClientToScreen(child,&pt);
+        SendMessageW(child,WM_MOUSEWHEEL,MAKEWPARAM(0,step*120),MAKELPARAM(pt.x,pt.y));
+        render();
+    };
     render(argc>2?argv[2]:nullptr);
     auto viewHeight=[&](){ ViewRect size{}; view->getSize(&size); return size.getHeight(); };
     require(viewHeight()==814,"tall EQ by default");
@@ -164,7 +177,7 @@ int wmain(int argc,wchar_t** argv)
         auto probe=defaults;
         int other=side?aOn:bOn;
         auto graph=[&](){
-            require(ctl->setComponentState(state(7,probe))==kResultOk,"graph preset");
+            require(ctl->setComponentState(state(8,probe))==kResultOk,"graph preset");
             SendMessageW(child,WM_TIMER,1,0);
             return render(nullptr,true);
         };
@@ -177,10 +190,60 @@ int wmain(int argc,wchar_t** argv)
         require(graph()!=empty,"enabled EQ shows dashed curve");
         probe=defaults;
         graph();
+        click(282,330); click(232,460); click(965,330); click(1005,460);
+        click(305,465); click(917,330);
+        int n=0;
+        for (auto shape:{LowShelf,HighPass,HighShelf,LowPass,Bell,Bell}) {
+            int id=band(side,n++);
+            require(val(id)==1 && plain(id+kind,val(id+kind))==shape,"six graph placements");
+            require(std::abs(plain(id+q,val(id+q))-initialQ(shape))<1.e-7,"placement Q");
+            if (isPass(shape)) require(val(id+db)==.5 && val(slopeId(id))==1./3,"neutral pass defaults");
+        }
+        click(211,175);
+        drag(960,175,960,142);
+        drag(960,175,960,175,MK_CONTROL);
+        require(std::abs(plain(band(side,0,q),val(band(side,0,q)))-smoothQ)<1.e-7,"shelf Q reset");
+        for (auto shape:{HighPass,LowPass}) {
+            probe=defaults;
+            int base=band(side,0);
+            probe[base]=1;
+            probe[base+hz]=.5;
+            probe[base+kind]=specs[base+kind].norm(shape);
+            probe[base+db]=.75;
+            graph();
+            drag(549,388,570,346);
+            require(val(base+hz)>.5 && val(base+db)==.75 &&
+                    std::abs(plain(base+q,val(base+q))-std::pow(10.,.3))<1.e-6,"pass drag cutoff and Q");
+            drag(570,346,570,388,MK_CONTROL);
+            require(std::abs(plain(base+q,val(base+q))-1)<1.e-6 && val(base+db)==.75,"Ctrl drag retains Q gesture");
+            SendMessageW(child,WM_LBUTTONDBLCLK,0,MAKELPARAM(570,388));
+            SendMessageW(child,WM_KEYDOWN,VK_TAB,0);
+            SendMessageW(child,WM_CHAR,'3',0);
+            SendMessageW(child,WM_KEYDOWN,VK_RETURN,0);
+            require(std::abs(plain(base+q,val(base+q))-3)<1.e-6 && val(base+db)==.75,"Tab skips stored gain");
+            render();
+            wheel(820,175,-1);
+            require(val(slopeId(base))==0,"6 dB slope");
+            double savedQ=val(base+q);
+            drag(570,409,600,330);
+            wheel(600,409,1);
+            drag(960,175,960,140);
+            require(val(base+q)==savedQ && val(base+hz)>.54 && val(base+db)==.75,"6 dB frequency only");
+            render(argc>6 && side==1 && shape==LowPass?argv[6]:nullptr);
+            for (int step=1;step<=3;++step) {
+                wheel(820,175,1);
+                require(val(slopeId(base))==step/3. && val(base+q)==savedQ,"resonance retained on slope change");
+            }
+            render(argc>5 && side==0 && shape==HighPass?argv[5]:nullptr);
+            drag(820,175,820,175,MK_CONTROL);
+            require(val(slopeId(base))==1./3,"reset to 12 dB");
+        }
+        probe=defaults;
+        graph();
     }
     click(62,175);
     drag(545,756,545,716);
-    require(std::abs(plain(emphasisGain,val(emphasisGain))-9)<1.e-8,"emphasis gain gesture");
+    require(std::abs(plain(emphasisGain,val(emphasisGain))-12)<1.e-8,"emphasis gain gesture");
     click(435,756);
     require(!val(emphasisOn) && val(emphasisGain)==.75,"emphasis compare preserves gain");
     click(435,756);
@@ -285,13 +348,17 @@ int wmain(int argc,wchar_t** argv)
     render();
     click(114,300);
     click(998,338);
-    require(val(band(0,1,kind))==0 && val(band(0,3,kind))==.5 && val(band(0,5,kind))==1,"automatic bell and shelves");
+    require(val(band(0,1,kind))==0 && val(band(0,3,kind))==.5 && val(band(0,5,kind))==.75,"compact bell, shelf, pass");
     require(val(band(0,5))==1,"all slots populated");
     click(282,175);
     drag(961,566,961,620);
     Values patch{};
     for (int i=0;i<parameterCount;++i) patch[i]=val(i);
-    require(component->setState(state(7,patch))==kResultOk,"processor state");
+    patch[band(1,0,kind)]=specs[band(1,0,kind)].norm(HighPass);
+    patch[band(1,5,kind)]=specs[band(1,5,kind)].norm(LowPass);
+    patch[slopeId(band(1,0))]=0;
+    patch[slopeId(band(1,5))]=1;
+    require(component->setState(state(8,patch))==kResultOk,"processor state");
     auto saved=owned(new MemoryStream);
     require(component->getState(saved)==kResultOk,"save preset");
     saved->seek(0,IBStream::kIBSeekSet,nullptr);
@@ -338,7 +405,7 @@ int wmain(int argc,wchar_t** argv)
     component->setActive(false);
     ViewRect box(0,0,880,420);
     require(view->checkSizeConstraint(&box)==kResultTrue && view->onSize(&box)==kResultOk,"resize");
-    render();
+    render(argc>7?argv[7]:nullptr);
     require(view->removed()==kResultOk,"detach");
     view->release();
     pc->disconnect(cc);

@@ -48,7 +48,7 @@ Str valueText(int id,double norm)
     if (id==mix) return num(p,0)+L"%";
     if (id==gateHold && p<.05) return L"0 ms";
     if (spec.unit=="ms") return num(p,p>=100?0:p<.1?2:1)+L" ms";
-    return L"Q  "+num(p,2);
+    return L"Q  "+num(p,p<1?3:2);
 }
 
 void roundedPath(GraphicsPath& path, float x, float y, float w, float h, float r)
@@ -281,8 +281,18 @@ private:
                 POINT pt{GET_X_LPARAM(l),GET_Y_LPARAM(l)};
                 ScreenToClient(hwnd,&pt);
                 auto h=hit(pt.x/sx(),pt.y/sy());
-                int id=h.action==Node?band(side,h.id,(w&MK_CONTROL)?db:q):h.id;
+                if (h.action==Menu && h.id>=bandSlopes) {
+                    int step=GET_WHEEL_DELTA_WPARAM(w)>0?1:-1;
+                    edit(h.id,specs[h.id].norm(plain(h.id,v[h.id])+step));
+                    return 0;
+                }
                 if (h.action==Node || h.action==Dial) {
+                    int id=h.id;
+                    if (h.action==Node) {
+                        int base=band(side,h.id);
+                        if (!hasQ(v,base)) return 0;
+                        id=base+((w&MK_CONTROL) && !isPass(bandShape(v,base))?db:q);
+                    }
                     edit(id,v[id]+(w&MK_SHIFT?.003:.02)*GET_WHEEL_DELTA_WPARAM(w)/120.);
                     return 0;
                 }
@@ -296,7 +306,11 @@ private:
                     else if (w==VK_RETURN || w==VK_TAB) {
                         int id=typing;
                         commit();
-                        if (w==VK_TAB && id>=bands && id<compMakeup) startType(band(side,selected,hz+(id-bands-hz+1)%5%3));
+                        if (w==VK_TAB && id>=bands && id<compMakeup) {
+                            int base=band(side,selected);
+                            int next=id==base+q || !hasQ(v,base)?hz:id==base+hz && !isPass(bandShape(v,base))?db:q;
+                            startType(base+next);
+                        }
                     } else if (w==VK_BACK && !typed.empty()) { typed.pop_back(); invalidate(); }
                     return 0;
                 }
@@ -372,6 +386,21 @@ private:
         }
         invalidate();
     }
+    void setShape(int base,BandShape type) {
+        const auto& width=specs[base+q];
+        // Keep user-edited Q when switching shapes.
+        if (std::abs(plain(base+q,v[base+q])-initialQ(bandShape(v,base)))<1.e-8)
+            edit(base+q,width.norm(initialQ(type)));
+        edit(base+kind,specs[base+kind].norm(type));
+    }
+    int verticalField(int base,bool ctrl) const {
+        if (!hasQ(v,base)) return -1;
+        return base+(isPass(bandShape(v,base)) || ctrl?q:db);
+    }
+    BandShape graphShape(float x,float y) const {
+        double frequency=plain(band(0,0,hz),std::clamp((x-left)/(right-left),0.f,1.f));
+        return placement(frequency,y>(top+bottom)*.5f);
+    }
     void choose(int id) {
         HMENU menu=CreatePopupMenu();
         if (!menu) return;
@@ -384,7 +413,9 @@ private:
         GetCursorPos(&pt);
         int result=TrackPopupMenu(menu,TPM_RETURNCMD|TPM_NONOTIFY,pt.x,pt.y,0,window,nullptr);
         DestroyMenu(menu);
-        if (result) edit(id,specs[id].norm(result-1));
+        if (!result) return;
+        if (id>=bands && id<compMakeup) setShape(id-kind,BandShape(result-1));
+        else edit(id,specs[id].norm(result-1));
     }
 
     void down(float x,float y,UINT message,WPARAM keys) {
@@ -417,10 +448,11 @@ private:
                 if (v[base]>=.5) continue;
                 selected=i;
                 edit(base+hz,(x-left)/(right-left));
-                edit(base+db,(bottom-y)/(bottom-top));
-                double f=plain(base+hz,v[base+hz]);
-                edit(base+kind,f<50?.5:f>10000?1.:0.);
-                edit(base+q,defaults[base+q]);
+                BandShape type=graphShape(x,y);
+                edit(base+db,isPass(type)?.5:(bottom-y)/(bottom-top));
+                edit(base+kind,specs[base+kind].norm(type));
+                edit(base+q,specs[base+q].norm(initialQ(type)));
+                edit(slopeId(base),defaults[slopeId(base)]);
                 edit(base,1);
                 justPlaced=true;
                 h={Node,i};
@@ -443,12 +475,20 @@ private:
             case Toggle: edit(id,1-v[id]); break;
             case Tab: side=id; invalidate(); break;
             case Pick: selected=id; invalidate(); break;
-            case Menu: choose(id); break;
+            case Menu:
+                if (ctrl && id>=bandSlopes) edit(id,defaults[id]);
+                else choose(id);
+                break;
             case Select: edit(id,specs[id].norm(h.option)); break;
             case Slot:
             case Node:
             case Dial: {
-                if (h.action==Dial && ctrl) { edit(id,defaults[id]); break; }
+                if (h.action==Dial && ctrl) {
+                    if (id>=bands && id<compMakeup && (id-bands)%5==q)
+                        edit(id,specs[id].norm(initialQ(bandShape(v,id-q))));
+                    else edit(id,defaults[id]);
+                    break;
+                }
                 drag=h;
                 lastX=anchorX=x; lastY=anchorY=y;
                 alt=(GetKeyState(VK_MENU)&0x8000)!=0;
@@ -461,7 +501,7 @@ private:
                 } else if (drag.action==Node) {
                     selected=id;
                     first=band(side,id,hz);
-                    second=band(side,id,ctrl?q:db);
+                    second=verticalField(band(side,id),ctrl);
                 } else first=id;
                 if (first>=0) controller->beginEdit(first);
                 if (second>=0) controller->beginEdit(second);
@@ -475,6 +515,17 @@ private:
         auto h=hit(x,y);
         if (drag.action==Nothing) {
             const wchar_t* next=L"";
+            if (h.action==Graph) {
+                switch (graphShape(x,y)) {
+                    case LowShelf: next=L"Click to add a low shelf    ·    Click below 0 dB for a high-pass filter"; break;
+                    case HighShelf: next=L"Click to add a high shelf    ·    Click below 0 dB for a low-pass filter"; break;
+                    case HighPass: next=L"Click to add a high-pass filter    ·    Click above 0 dB for a low shelf"; break;
+                    case LowPass: next=L"Click to add a low-pass filter    ·    Click above 0 dB for a high shelf"; break;
+                    default: break;
+                }
+            }
+            if (h.action==Menu && h.id>=bandSlopes)
+                next=L"Click or scroll to select slope    ·    6 dB/oct has no resonance    ·    Ctrl-click resets to 12 dB/oct";
             if (h.action==Grip) next=L"Drag to resize the EQ graph. Double-click to restore the default height.";
             if (h.action==Toggle && h.id==polarity) next=L"Invert input polarity on both channels.";
             if (h.action==Dial && h.id==gateHold) next=L"Hold keeps the gate open before release. Each new peak restarts the timer.";
@@ -513,12 +564,14 @@ private:
         if (drag.action==Node) {
             // Change the vertical gesture in place. Use incremental deltas so
             // switching modes never replays earlier mouse travel.
-            const bool editQ=(keys&MK_CONTROL)!=0;
-            if (editQ!=ctrlDrag) {
-                controller->endEdit(second);
-                ctrlDrag=editQ;
-                second=band(side,selected,editQ?q:db);
-                controller->beginEdit(second);
+            const int base=band(side,selected);
+            const bool pass=isPass(bandShape(v,base));
+            ctrlDrag=(keys&MK_CONTROL)!=0;
+            const int vertical=verticalField(base,ctrlDrag);
+            if (vertical!=second) {
+                if (second>=0) controller->endEdit(second);
+                second=vertical;
+                if (second>=0) controller->beginEdit(second);
                 invalidate();
             }
             if (alt && !axis) {
@@ -526,7 +579,13 @@ private:
                 axis=std::abs(x-anchorX)>std::abs(y-anchorY)?1:2;
             }
             if (axis!=2 && dx) setValue(first,v[first]+dx/(right-left));
-            if (axis!=1 && dy) setValue(second,v[second]+dy/(bottom-top));
+            if (second>=0 && axis!=1 && dy) {
+                // At cutoff the gain of a resonant pass filter is Q. Match
+                // the node's vertical movement to the dB grid.
+                double delta=dy/(bottom-top);
+                if (pass) delta*=48/level(specs[second].high/specs[second].low);
+                setValue(second,v[second]+delta);
+            }
         } else if (first>=0 && dy) setValue(first,v[first]+dy/160);
         lastX=x; lastY=y;
     }
@@ -542,25 +601,60 @@ private:
         }
         if (apply && h.action==Node && alt && !axis) {
             int id=band(side,selected);
-            if (ctrlDrag) edit(id+kind,std::fmod(plain(id+kind,v[id+kind])+1,3.)*.5);
+            if (ctrlDrag) {
+                const auto& spec=specs[id+kind];
+                setShape(id,BandShape((int(bandShape(v,id))+1)%(spec.steps()+1)));
+            }
             else edit(id,1-v[id]);
         }
         invalidate();
     }
 
-    void meter(Art a,float x,float y,float w,const Str& label,double value,float frac,Color c) {
-        a.text(label,x,y-10,38,20,11,dim,true,false);
-        float u=x+35;
-        a.box(u,y-3,w,6,Color(45,56,70),Color(45,56,70),5);
-        if (frac>.002f) a.line(u,y,u+frac*w,y,c,5);
-        int divisions=w>200?22:10;
-        for (int j=1;j<divisions;++j) a.line(u+j*w/divisions,y-3,u+j*w/divisions,y+3,back);
-        a.text(value<=-60?L"−∞":num(value),u+w+3,y-11,44,22,12,c,true);
+    struct MeterScale {
+        float x, width;
+        int low, high, step;
+        float position(double value) const {
+            return x+width*float(std::clamp((value-low)/(high-low),0.,1.));
+        }
+    };
+    static constexpr MeterScale ioScale{245,264,-60,6,3}, grScale{634,270,0,18,1};
+    static constexpr float inY=17, outY=36, grY=616;
+
+    // Cache the labels and ticks with the controls. Tick marks, bar segments
+    // and held peaks share the same dB-to-pixel mapping.
+    void ruler(Art a,const MeterScale& scale,float y) {
+        const bool peak=scale.low<0;
+        a.text(peak?L"dBFS":L"dB",scale.x-40,y+9,32,18,10.5f,dim,true,false);
+        for (int db=scale.low;db<=scale.high;db+=scale.step) {
+            const float x=scale.position(db);
+            const bool label=peak ? db%(db<-24?12:6)==0 : db%3==0;
+            const Color ink=peak && db==0?white:dim;
+            a.line(x,y+7,x,y+(label?11:9),label?ink:muted);
+            if (!label) continue;
+            Str sign=db<0?L"−":peak && db>0?L"+":L"";
+            a.text(sign+std::to_wstring(std::abs(db)),x-16,y+9,32,18,10.5f,ink,true);
+        }
+    }
+    void meter(Art a,const MeterScale& scale,float y,double value,Color color) {
+        const float end=scale.position(value);
+        SolidBrush track(Color(49,61,76)), fill(color);
+        for (int db=scale.low;db<scale.high;db+=scale.step) {
+            float x=scale.position(db), stop=scale.position(db+scale.step)-1;
+            a.g.FillRectangle(&track,x,y-3,stop-x,6.f);
+            if (end>x) a.g.FillRectangle(&fill,x,y-3,std::min(end,stop)-x,6.f);
+        }
     }
     void meters(Art a) {
-        meter(a,205,23,226,L"IN",inMeter.held,float(inMeter.fraction()),inMeter.held>0?salmon:mint);
-        meter(a,205,46,226,L"OUT",outMeter.held,float(outMeter.fraction()),outMeter.held>0?salmon:mint);
-        meter(a,598,627+extraHeight,232,L"GR",compMeter,float(std::min(1.,compMeter/18)),ice);
+        auto peak=[&](const PeakDisplay& display,float y) {
+            meter(a,ioScale,y,display.level,display.held>0?salmon:mint);
+            if (display.held>ioScale.low && display.held>=display.level) {
+                float x=ioScale.position(display.held);
+                a.line(x,y-4,x,y+4,display.held>0?salmon:white,1.6f);
+            }
+        };
+        peak(inMeter,inY);
+        peak(outMeter,outY);
+        meter(a,grScale,grY+extraHeight,compMeter,ice);
         auto light=[&](float x,Color led,bool active) {
             float y=497+extraHeight;
             if (active) {
@@ -586,6 +680,9 @@ private:
         }
         a.text(L"DundaStrip",65,7,140,33,23,white,true,false);
         a.text(L"D U N D A S   D S P",68,37,132,20,10,dim,true,false);
+        a.text(L"IN",ioScale.x-40,inY-10,34,20,11,dim,true,false);
+        a.text(L"OUT",ioScale.x-40,outY-10,34,20,11,dim,true,false);
+        ruler(a,ioScale,outY);
         a.text(L"OVERSAMPLING",533,6,232,20,10.5f,dim,true);
         for (int i=0;i<2;++i) {
             int id=i?renderOS:liveOS;
@@ -696,6 +793,17 @@ private:
         for (int j=0;j<3;++j) {
             float x=614+146*j;
             int p=id+hz+j;
+            if (p==id+db && isPass(bandShape(v,id))) {
+                int slope=slopeId(id);
+                a.box(x,159,139,32,field,edge,9);
+                a.text(readout(slope)+L"  ▾",x,159,139,32,13,c,true);
+                zone(Menu,slope,x,159,139,32);
+                continue;
+            }
+            if (p==id+q && !hasQ(v,id)) {
+                a.text(L"Q   —",x,159,139,32,13,muted,true);
+                continue;
+            }
             bool editing=drag.action==Node && p==second;
             a.box(x,159,139,32,editing?fade(c,22):back,typing==p||editing?c:edge,9);
             a.text(readout(p),x,159,139,32,13,c,true);
@@ -739,8 +847,8 @@ private:
             for (int i=0;i<480;++i) {
                 double f=std::min(.499*rate,20*std::pow(1000.,i/479.));
                 double sum=0;
-                int offset=filter?0:4+curve*6;
-                for (int k=offset;k<offset+(filter?4:6);++k) {
+                int offset=filter?0:4+curve*Settings::eqSize;
+                for (int k=offset;k<offset+(filter?4:Settings::eqSize);++k) {
                     if (filter && !s.on[k/2]) continue;
                     const auto& b=s.sections[k];
                     if (b.b0!=1 || b.b1!=b.a1 || b.b2!=b.a2) sum+=responseDb(b,rate,f);
@@ -762,6 +870,12 @@ private:
             if (v[base]<.5) continue;
             float x=left+float(v[base+hz])*(right-left);
             float y=bottom-float(v[base+db])*(bottom-top);
+            if (isPass(bandShape(v,base))) {
+                double cutoff=std::min(.47*rate,plain(base+hz,v[base+hz]));
+                x=left+float(specs[base+hz].norm(cutoff))*(right-left);
+                double resonance=hasQ(v,base)?plain(base+q,v[base+q]):smoothQ;
+                y=mid-float(level(resonance))*(bottom-top)/48;
+            }
             bool sel=n==selected;
             if (sel) a.dot(x,y,16,fade(c,35),fade(c,115));
             a.dot(x,y,10,sel?c:panel,c,1.8f);
@@ -860,10 +974,11 @@ private:
             zone(Dial,id,x,611,w,26);
         }
         group(586,336,L"Compressor",compOn,ice);
-        a.text(L"STEREO LINK",801,485,116,24,10,dim,true);
         const wchar_t* labels[]={L"Thresh",L"Ratio",L"Attack",L"Release",L"Knee"};
         for (int i=0;i<5;++i) knob(a,616+55*i,threshold+i,labels[i],ice);
         knob(a,891,compMakeup,L"Makeup",ice);
+        a.text(L"GR",grScale.x-40,grY-10,34,20,11,dim,true,false);
+        ruler(a,grScale,grY);
         group(930,129,L"Clip",clipOn,salmon);
         modes(a,shape,938,116,salmon);
         knob(a,961,ceiling,L"Thresh",salmon);
@@ -888,8 +1003,12 @@ private:
             else if (drag.action==Slot) tip=L"Release to place the stage in the highlighted position.";
             else if (drag.action==Dial) tip=wide(specs[drag.id].title)+L"    ·    Shift for precision    ·    Ctrl-click to reset    ·    Double-click to type";
             else if (drag.action==Nothing && !hint.empty()) tip=hint;
+            else if (!hasQ(v,band(side,selected)))
+                tip=L"Drag horizontally for cutoff    ·    Choose 12, 18 or 24 dB/oct to enable resonance";
+            else if (isPass(bandShape(v,band(side,selected))))
+                tip=L"Drag horizontally for cutoff    ·    Drag vertically or scroll for resonance    ·    Q 0.707 gives a smooth Butterworth roll-off";
             a.text(tip,20,650,922,24,11.7f,dim,false,false);
-            a.text(L"DundaStrip   0.4.0",945,650,116,24,11,muted,true);
+            a.text(L"DundaStrip   0.5.0",945,650,116,24,11,muted,true);
         }
         a.g.Restore(previous);
     }

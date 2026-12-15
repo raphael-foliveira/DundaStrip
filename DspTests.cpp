@@ -16,7 +16,7 @@ void testEmphasis()
           std::abs(plain(emphasisHz,v[emphasisHz])-3500)<1.e-8,"neutral shelf defaults");
     for (double sr:{32000.,44100.,48000.,96000.,192000.}) {
         e.prepare(sr);
-        for (int os=0;os<4;++os) for (double dbs:{-18.,6.,18.}) {
+        for (int os=0;os<4;++os) for (double dbs:{-24.,-18.,6.,18.,24.}) {
             v[liveOS]=os/3.;
             v[emphasisGain]=specs[emphasisGain].norm(dbs);
             v[character]=1;
@@ -39,7 +39,7 @@ void testEmphasis()
     // At native rate this must match the optimized residual implementation.
     e.prepare(48000);
     v[liveOS]=0;
-    for (int mode=0;mode<4;++mode) for (double dbs:{-12.,9.}) {
+    for (int mode=0;mode<4;++mode) for (double dbs:{-24.,-12.,9.,24.}) {
         v[character]=mode/3.;
         v[emphasisGain]=specs[emphasisGain].norm(dbs);
         auto flat=v;
@@ -87,8 +87,80 @@ void testEmphasis()
     }
     std::puts("Drive emphasis, inverse shelf, all modes and oversampling rates passed");
 }
+void testPassBands()
+{
+    for (bool below:{true,false}) {
+        check(placement(99.99,below)==(below?HighPass:LowShelf),"low edge");
+        check(placement(100,below)==Bell && placement(10000,below)==Bell,"inclusive bell range");
+        check(placement(10001,below)==(below?LowPass:HighShelf),"high edge");
+    }
+    for (int side:{0,1}) for (int n=0;n<6;++n) {
+        int id=band(side,n);
+        auto v=defaults;
+        v[clipOn]=0;
+        for (auto shape:{Bell,LowShelf,HighShelf})
+            check(specs[id+kind].norm(shape)==(shape==Bell?0:shape==LowShelf?.5:1),"legacy shapes");
+        for (auto shape:{HighPass,LowPass}) {
+            v[id+kind]=specs[id+kind].norm(shape);
+            v[id]=0;
+            check(bandSections(v,id,48000)[0].b0==1,"disabled cut is flat");
+            v[id]=1;
+            for (double sr:{32000.,44100.,48000.,96000.,192000.})
+            for (double f:{20.,1000.,20000.}) for (double resonance:{.25,std::sqrt(.5),1.,4.,12.}) {
+                v[id+hz]=specs[id+hz].norm(f);
+                v[id+q]=specs[id+q].norm(resonance);
+                v[id+db]=.5;
+                auto cut=bandSections(v,id,sr)[0];
+                double corner=std::min(f,sr*.47);
+                check(std::abs(responseDb(cut,sr,corner)-level(resonance))<1.e-5,"Q at cutoff");
+                check(std::abs(responseDb(cut,sr,shape==HighPass?sr*.5:0))<1.e-5,"unity passband");
+                check(responseDb(cut,sr,shape==HighPass?0:sr*.5)<-100,"reject stopband");
+                check(std::abs(cut.a2)<1 && 1+cut.a2>std::abs(cut.a1),"stable poles");
+                v[id+db]=1;
+                auto other=bandSections(v,id,sr)[0];
+                check(other.b0==cut.b0 && other.a1==cut.a1 && other.a2==cut.a2,"cuts ignore stored gain");
+                if (f==1000 && resonance==std::sqrt(.5)) {
+                    double stop=shape==HighPass?100:8000;
+                    auto reference=butter(sr,f,2,shape==HighPass)[0];
+                    check(std::abs(responseDb(cut,sr,stop)-responseDb(reference,sr,stop))<1.e-7,"12 dB/oct");
+                }
+            }
+            for (int order=1;order<=4;++order) {
+                v[slopeId(id)]=(order-1)/3.;
+                v[id+hz]=specs[id+hz].norm(1000);
+                v[id+db]=.5;
+                for (double width:{.25,smoothQ,4.,12.}) {
+                    v[id+q]=specs[id+q].norm(width);
+                    auto cut=bandSections(v,id,48000);
+                    auto response=[&](double f) {
+                        return responseDb(cut[0],48000,f)+responseDb(cut[1],48000,f);
+                    };
+                    check(std::abs(response(1000)-level(order==1?smoothQ:width))<1.e-7,"Q across slopes");
+                    if (width==smoothQ || order==1) {
+                        for (double f:{100.,250.,500.,2000.,4000.,8000.}) {
+                            double r=std::tan(pi*f/48000)/std::tan(pi*1000/48000);
+                            double expected=-10*std::log10(1+std::pow(r,shape==HighPass?-2*order:2*order));
+                            check(std::abs(response(f)-expected)<1.e-6,"Butterworth slope and fixed first order");
+                        }
+                    }
+                }
+                v[id+q]=specs[id+q].norm(4);
+                Engine e;
+                e.prepare(48000); e.reset(v);
+                double power=0;
+                for (int i=0;i<4800;++i) {
+                    auto out=e.process({.1*std::sin(2*pi*i/48),0},2);
+                    if (i>=2400) power+=out[0]*out[0];
+                }
+                check(std::abs(std::sqrt(power/1200)-.1*(order==1?smoothQ:4))<1.e-6,"pass band audio path");
+            }
+            v[slopeId(id)]=defaults[slopeId(id)];
+        }
+    }
+}
 int main()
 {
+    testPassBands();
     testEmphasis();
     // Choose an FFT bin close to 1 kHz. Opposite polarities must not cancel.
     auto analyzer=std::make_unique<Analyzer>();

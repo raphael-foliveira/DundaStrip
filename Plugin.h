@@ -11,7 +11,7 @@ namespace dundastrip {
 
 struct MeterReading { double reduction, input, output, compression, saturation, openness; };
 
-// Sample peak in dBFS. Fast attack, 30 dB/s fall, separate held readout.
+// Sample peak in dBFS. Fast attack, 30 dB/s fall, separate peak marker.
 struct PeakDisplay {
     double level = -60, held = -60, until = 0, last = 0;
     bool update(double peak, double now)
@@ -26,7 +26,6 @@ struct PeakDisplay {
         }
         return previous != level || oldHeld != held;
     }
-    double fraction() const { return std::clamp((level + 60) / 66, 0.0, 1.0); }
 };
 
 class Controller final : public Steinberg::Vst::EditController {

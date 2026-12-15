@@ -59,12 +59,22 @@ enum Param {
     threshold, ratio, attack, release, knee, clipOn, shape, ceiling, output,
     legacyLinks, bands=legacyLinks+6, compMakeup=bands+60, liveOS, renderOS,
     polarity, gateOn, gateSlot, gateThreshold, gateAttack, gateRelease, gateHP, gateLP,
-    gateHold, emphasisGain, emphasisHz, emphasisOn, parameterCount
+    gateHold, emphasisGain, emphasisHz, emphasisOn, bandSlopes, parameterCount=bandSlopes+12
 };
 constexpr int powerId(int module) { return module==Gate ? gateOn : hpOn+module; }
 constexpr bool retired(unsigned id) { return id>=legacyLinks && id<bands; }
 enum Field { enabled, kind, hz, db, q };
+// Preserve the original normalized shape values (0, 0.5, 1) in host automation.
+enum BandShape { Bell, HighPass, LowShelf, LowPass, HighShelf };
 constexpr int band(int side,int n,int field=0) { return bands + (side*6+n)*5 + field; }
+constexpr int slopeId(int base) { return bandSlopes+(base-bands)/5; }
+constexpr double smoothQ=0.7071067811865475244;
+constexpr double initialQ(BandShape shape) { return shape==Bell?1.:smoothQ; }
+constexpr BandShape placement(double freq,bool below) {
+    if (freq<100) return below?HighPass:LowShelf;
+    if (freq>10000) return below?LowPass:HighShelf;
+    return Bell;
+}
 using Values = std::array<double,parameterCount>;
 // Preserve the original logarithmic travel through 95%. Above that, taper
 // the reciprocal toward zero. Keep the VST plain-value endpoint finite.
@@ -140,7 +150,7 @@ inline const auto specs = [] {
     s[amount]={"Drive","dB",0,36,9};
     s[mix]={"Drive mix","%",0,100,100};
     s[makeup]={"Drive trim","dB",-18,18,0};
-    s[emphasisGain]={"Drive emphasis gain","dB",-18,18,0};
+    s[emphasisGain]={"Drive emphasis gain","dB",-24,24,0};
     s[emphasisHz]={"Drive emphasis frequency","Hz",100,16000,3500,true};
     toggle(emphasisOn,"Drive emphasis enabled",true);
     s[threshold]={"Compressor threshold","dB",-60,0,-18};
@@ -163,7 +173,8 @@ inline const auto specs = [] {
             std::string prefix=(side?"B":"A")+std::to_string(n+1)+" ";
             int id=band(side,n);
             toggle(id,prefix+"enabled");
-            choice(id+kind,prefix+"shape",{"Bell","Low shelf","High shelf"});
+            choice(id+kind,prefix+"shape",{"Bell","High-pass","Low shelf","Low-pass","High shelf"});
+            choice(slopeId(id),prefix+"slope",{"6 dB/oct","12 dB/oct","18 dB/oct","24 dB/oct"},1);
             s[id+hz]={prefix+"frequency","Hz",20,20000,freqs[n],true};
             s[id+db]={prefix+"gain","dB",-24,24,0};
             s[id+q]={prefix+"Q","",0.25,12,1,true};
@@ -177,6 +188,17 @@ inline const Values defaults=[] {
     return v;
 }();
 inline double plain(int id, double value) { return specs[id].plain(value); }
+inline BandShape bandShape(const Values& v,int base) {
+    return BandShape(int(plain(base+kind,v[base+kind])));
+}
+inline bool isPass(BandShape type) { return type==HighPass || type==LowPass; }
+inline int bandOrder(const Values& v,int base) {
+    int id=slopeId(base);
+    return 1+int(plain(id,v[id]));
+}
+inline bool hasQ(const Values& v,int base) {
+    return !isPass(bandShape(v,base)) || bandOrder(v,base)>1;
+}
 inline Route signalFlow(const Values& v) {
     return decode(int(plain(routing,v[routing])),int(plain(gateSlot,v[gateSlot])));
 }
