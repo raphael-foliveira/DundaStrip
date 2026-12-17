@@ -1,5 +1,6 @@
 #include "Dsp.h"
 #include "Analyzer.h"
+#include "DspCpuTests.h"
 #include <memory>
 #include <cstdio>
 #include <cstdlib>
@@ -520,6 +521,8 @@ void zeroLatencyTests() {
 int main()
 {
     zeroLatencyTests();
+    testCachedSettings(check);
+    testIdleFir(check);
     testDriveModels();
     testDriveMatching();
     testDriveDecay();
