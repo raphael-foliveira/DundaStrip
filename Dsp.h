@@ -1,6 +1,7 @@
 #pragma once
 #include "Params.h"
 #include "DriveModels.h"
+#include <initializer_list>
 
 namespace dundastrip {
 constexpr double pi=3.14159265358979323846;
@@ -11,6 +12,11 @@ inline double level(double x) { return 20*std::log10(std::max(1e-12,x)); }
 // Shelf, bell, clip curves and FIR design adapted from DundasDSP PeakShifter.
 struct Biquad {
     double b0 = 1.0, b1 = 0.0, b2 = 0.0, a1 = 0.0, a2 = 0.0;
+
+    bool isIdentity() const
+    {
+        return b0==1 && b1==0 && b2==0 && a1==0 && a2==0;
+    }
 
     Biquad inverse() const
     {
@@ -393,6 +399,7 @@ struct Settings {
     bool dry=false, clipping=false, hard=false;
     static constexpr int eqSize=12, sectionCount=4+2*eqSize;
     std::array<Biquad,sectionCount> sections{};
+    std::array<bool,moduleCount> hasFilters{};
     int mode=0;
     int os=0;
     bool emphasize=false;
@@ -406,10 +413,17 @@ struct Settings {
     void update(const Values& v,double rate,bool offline=false)
     {
         auto p=[&](int i){ return plain(i,v[i]); };
+        const bool rateChanged=rate!=previousRate;
+        auto changed=[&](std::initializer_list<int> ids) {
+            if (rateChanged) return true;
+            for (const auto id:ids)
+                if (v[id]!=previous[id]) return true;
+            return false;
+        };
         dry=v[bypass]>=.5;
-        order=signalFlow(v);
+        if (changed({routing,gateSlot})) order=signalFlow(v);
         for (int i=0;i<moduleCount;++i) on[i]=v[powerId(i)]>=.5;
-        if (on[Gate]) {
+        if (on[Gate] && changed({gateOn,gateHP,gateLP,gateThreshold,gateAttack,gateRelease,gateHold})) {
             lowCut=v[gateHP]>0;
             highCut=v[gateLP]<1;
             if (lowCut) keyHP=butter(rate,p(gateHP),2,true)[0];
@@ -423,38 +437,66 @@ struct Settings {
             fall=1-std::exp(-6907.755279/(rate*p(gateRelease))); // -60 dB
         }
         for (int i=0;i<2;++i) {
-            auto c=butter(rate,p(hpHz+i*2),1+int(p(hpSlope+i*2)),i==0);
-            sections[2*i]=c[0];
-            sections[2*i+1]=c[1];
-            for (int n=0;n<6;++n) {
-                auto pair=v[eqModeA+i]<.5 ? bandSections(v,band(i,n),rate)
-                    : n<4 ? consoleEq::sections(v,consoleBand(i,n),n,rate) : Cut{};
-                int offset=4+eqSize*i+2*n;
-                sections[offset]=pair[0];
-                sections[offset+1]=pair[1];
+            if (changed({hpHz+i*2,hpSlope+i*2})) {
+                auto c=butter(rate,p(hpHz+i*2),1+int(p(hpSlope+i*2)),i==0);
+                sections[2*i]=c[0];
+                sections[2*i+1]=c[1];
+                hasFilters[i]=!c[0].isIdentity() || !c[1].isIdentity();
             }
+            const bool graphic=v[eqModeA+i]<.5;
+            const bool modelChanged=changed({eqModeA+i});
+            bool nonFlat=false;
+            for (int n=0;n<6;++n) {
+                const int g=band(i,n), c=consoleBand(i,n);
+                const int offset=4+eqSize*i+2*n;
+                if (modelChanged || (graphic ? changed({g,g+kind,g+hz,g+db,g+q,slopeId(g)})
+                                               : n<4 && changed({c+consoleGain,c+consoleHz,c+consoleShape}))) {
+                    auto pair=graphic ? bandSections(v,g,rate)
+                        : n<4 ? consoleEq::sections(v,c,n,rate) : Cut{};
+                    sections[offset]=pair[0];
+                    sections[offset+1]=pair[1];
+                }
+                nonFlat|=!sections[offset].isIdentity() || !sections[offset+1].isIdentity();
+            }
+            hasFilters[i==0?A:B]=nonFlat;
         }
-        in=(v[polarity]>=.5?-1:1)*gain(p(inputGain)); out=gain(p(output)); limit=gain(p(ceiling));
+        if (changed({polarity,inputGain})) in=(v[polarity]>=.5?-1:1)*gain(p(inputGain));
+        if (changed({output})) out=gain(p(output));
+        if (changed({ceiling})) limit=gain(p(ceiling));
         clipping=v[clipOn]>=.5; hard=v[shape]>=.5;
-        mode=int(p(character)); drive=gain(p(amount)); wet=p(mix)*.01; trim=gain(p(makeup));
+        mode=int(p(character));
+        if (changed({amount})) drive=gain(p(amount));
+        if (changed({mix})) wet=p(mix)*.01;
+        if (changed({makeup})) trim=gain(p(makeup));
+        const int previousOS=os;
         os=int(p(offline?renderOS:liveOS));
-        if (mode==Tape) tape.set(v[amount]);
-        if (mode==ColorTube) color.set(rate*(1<<os),v[amount]);
+        const bool internalRateChanged=rateChanged || previousOS!=os;
+        if (mode==Tape && changed({character,amount})) tape.set(v[amount]);
+        if (mode==ColorTube && (internalRateChanged || changed({character,amount})))
+            color.set(rate*(1<<os),v[amount]);
         emphasize=on[Drive] && v[emphasisOn]>=.5 && v[emphasisGain]!=.5;
-        if (on[Drive] && mode!=Line)
+        const bool emphasisChanged=changed({driveOn,emphasisOn,emphasisHz,emphasisGain});
+        if (on[Drive] && mode!=Line && (emphasisChanged || changed({character,amount})))
             match.update(rate,mode,p(amount),emphasize,p(emphasisHz),p(emphasisGain));
-        if (emphasize) {
+        if (emphasize && (internalRateChanged || emphasisChanged)) {
             const double f=std::min(rate*.45,p(emphasisHz));
             preShelf=shelfSection(rate*(1<<os),f,p(emphasisGain),std::sqrt(.5),false);
             postShelf=preShelf.inverse();
         }
-        dc=1-std::exp(-2*pi*7/(rate*(1<<os)));
-        compensation=gain(p(compMakeup));
-        thresh=p(threshold);
-        slope=v[ratio]>=1. ? 1. : 1.-1./p(ratio);
-        width=p(knee);
-        compressor.update(v,rate);
+        if (internalRateChanged) dc=1-std::exp(-2*pi*7/(rate*(1<<os)));
+        if (changed({compMakeup})) compensation=gain(p(compMakeup));
+        if (changed({threshold})) thresh=p(threshold);
+        if (changed({ratio})) slope=v[ratio]>=1. ? 1. : 1.-1./p(ratio);
+        if (changed({knee})) width=p(knee);
+        if (changed({compMode,attack,release,fetInput,fetRatio,fetAttack,fetRelease,fetMix,fetOutput}))
+            compressor.update(v,rate);
+        previous=v;
+        previousRate=rate;
     }
+
+private:
+    Values previous{};
+    double previousRate=0;
 };
 struct Peaks { double input=0, output=0, reduction=0, compression=0, saturation=0, openness=0; };
 
@@ -527,87 +569,109 @@ struct Shaper {
     std::array<FilterState,9> colorState{};
     std::array<double,21> history{};
     std::array<double,2*maxTaps> delta{};
-    int head=0;
+    int head=0, residual=0;
     double bias=0;
     double process(double x,const Settings& s,const Fir& fir,bool final,Peaks& peaks,
-                   MatchResampler* reference=nullptr)
+                   MatchResampler* reference=nullptr,bool zeroLatency=false)
     {
-        std::copy_backward(history.begin(),history.end()-1,history.end());
-        history[0]=x;
-        double delayed=history.back(), correction=0;
+        double delayed=x;
+        if (!zeroLatency) {
+            std::copy_backward(history.begin(),history.end()-1,history.end());
+            history[0]=x;
+            delayed=history.back();
+        }
+        double correction=0;
         bool active=final?s.clipping:s.on[Drive];
         const bool emphasis=!final && s.emphasize;
         if (!emphasis) { pre={}; post={}; }
-        double limit=final?s.limit:1/s.drive;
         const int factor=1<<s.os;
         const int taps=20*factor+1;
+        if (!active) {
+            if (factor>1) {
+                // Equivalent to pushing factor zero residuals. Once no
+                // prior residual can remain, only rotate the write cursor.
+                const int next=head-factor;
+                if (residual) {
+                    const int lower=std::max(0,next);
+                    auto zero=[&](int first,int last) {
+                        std::fill(delta.begin()+first,delta.begin()+last,0.);
+                        std::fill(delta.begin()+first+taps,delta.begin()+last+taps,0.);
+                    };
+                    zero(lower,head);
+                    if (next<0) zero(next+taps,taps);
+                    residual=std::max(0,residual-factor);
+                }
+                head=next<0?next+taps:next;
+            }
+            return delayed;
+        }
+        double limit=final?s.limit:1/s.drive;
         const double* kernel=fir.coefficients(s.os);
+        if (factor>1) residual=taps;
         for (int phase=0;phase<factor;++phase) {
             double d=0, u=0;
-            if (active) {
-                if (factor==1) u=delayed;
-                else {
-                    for (int i=phase;i<taps;i+=factor) u+=history[i/factor]*kernel[i];
-                    u*=factor;
-                }
-                double clean=u;
-                if (emphasis) u=pre.process(u,s.preShelf);
-                if(reference)
-                    reference->push(clean,u,s,(head+taps-1)%taps,taps,kernel,phase==0);
-                if (!final && s.mode==Tape) {
-                    double y=s.tape.process(u);
-                    if (std::abs(u)>1.e-7)
-                        peaks.saturation=std::max(peaks.saturation,s.wet*(1-y/(s.tape.linear*u)));
-                    d=y-u;
-                } else if (!final && s.mode==ColorTube) {
-                    const auto& color=s.color;
-                    double key=u;
-                    for (int i=0;i<5;++i) key=colorState[i].process(key,color.pre[i]);
-                    double y=color.curve.process(key);
-                    // Measure at the transfer curve, excluding EQ, phase
-                    // rotation and makeup. Zero crossings cannot light it.
-                    if (std::abs(key)>1.e-7)
-                        peaks.saturation=std::max(peaks.saturation,
-                            s.wet*(1-y/(key*color.curve.input*color.curve.output)));
-                    for (int i=0;i<4;++i) y=colorState[5+i].process(y,color.post[i]);
-                    d=y-u;
-                } else if (!final && (s.mode==Line || s.mode==Tube)) {
-                    double z=u*s.drive;
-                    if (s.mode==Line) {
-                        // Symmetric, unity small-signal slope with a rounded overload.
-                        d=std::tanh(z)*limit-u;
-                    } else {
-                        // Biased transfer, normalized slope and a 7 Hz DC servo.
-                        constexpr double b=.32;
-                        const double offset=std::tanh(b);
-                        d=(std::tanh(z+b)-offset)*limit/(1-offset*offset)-u;
-                        bias+=s.dc*(d-bias);
-
-                    }
+            const int nextHead=head ? head-1 : taps-1;
+            if (factor==1) u=delayed;
+            else {
+                for (int i=phase;i<taps;i+=factor) u+=history[i/factor]*kernel[i];
+                u*=factor;
+            }
+            double clean=u;
+            if (emphasis) u=pre.process(u,s.preShelf);
+            if(reference)
+                reference->push(clean,u,s,nextHead,taps,kernel,phase==0);
+            if (!final && s.mode==Tape) {
+                double y=s.tape.process(u);
+                if (std::abs(u)>1.e-7)
+                    peaks.saturation=std::max(peaks.saturation,s.wet*(1-y/(s.tape.linear*u)));
+                d=y-u;
+            } else if (!final && s.mode==ColorTube) {
+                const auto& color=s.color;
+                double key=u;
+                for (int i=0;i<5;++i) key=colorState[i].process(key,color.pre[i]);
+                double y=color.curve.process(key);
+                // Measure at the transfer curve, excluding EQ, phase
+                // rotation and makeup. Zero crossings cannot light it.
+                if (std::abs(key)>1.e-7)
+                    peaks.saturation=std::max(peaks.saturation,
+                        s.wet*(1-y/(key*color.curve.input*color.curve.output)));
+                for (int i=0;i<4;++i) y=colorState[5+i].process(y,color.post[i]);
+                d=y-u;
+            } else if (!final && (s.mode==Line || s.mode==Tube)) {
+                double z=u*s.drive;
+                if (s.mode==Line) {
+                    // Symmetric, unity small-signal slope with a rounded overload.
+                    d=std::tanh(z)*limit-u;
                 } else {
-                    bool hard=final?s.hard:s.mode==HardDrive;
-                    d=(hard?hardClip(u,limit):softClip(u,limit))-u;
-                    if (final && d!=0)
-                        peaks.reduction=std::max(peaks.reduction,std::abs(d/u));
+                    // Biased transfer, normalized slope and a 7 Hz DC servo.
+                    constexpr double b=.32;
+                    const double offset=std::tanh(b);
+                    d=(std::tanh(z+b)-offset)*limit/(1-offset*offset)-u;
+                    bias+=s.dc*(d-bias);
+
                 }
+            } else {
+                bool hard=final?s.hard:s.mode==HardDrive;
+                d=(hard?hardClip(u,limit):softClip(u,limit))-u;
+                if (final && d!=0)
+                    peaks.reduction=std::max(peaks.reduction,std::abs(d/u));
             }
             // Compare the mixed transfer to unity before trim and DC removal.
             // A tube's expanding half-cycle is not attenuation.
-            if (active && !final && s.mode!=Tape && s.mode!=ColorTube && std::abs(u)>1.e-7)
+            if (!final && s.mode!=Tape && s.mode!=ColorTube && std::abs(u)>1.e-7)
                 peaks.saturation=std::max(peaks.saturation,-s.wet*d/u);
-            if (active && !final && s.mode==Tube) d-=bias;
+            if (!final && s.mode==Tube) d-=bias;
             // PeakShifter's matched pair at the internal sample rate:
             // H^-1(shape(Hx)) = x + H^-1(shape(Hx) - Hx).
             // Only the nonlinear difference needs the inverse shelf. This
             // leaves the dry signal and unclipped samples free of EQ drift.
             if (emphasis) d=post.process(d,s.postShelf);
             if (factor==1) { correction=d; break; }
-            head=(head+taps-1)%taps;
+            head=nextHead;
             delta[head]=delta[head+taps]=d;
-            if (phase==0 && active)
+            if (phase==0)
                 for (int i=0;i<taps;++i) correction+=delta[head+i]*kernel[i];
         }
-        if (!active) return delayed;
         if (!final) return delayed+correction;
         // Enforce the sample ceiling even when decimation overshoots.
         double y=delayed+correction;
@@ -768,6 +832,7 @@ struct Compressor {
 struct Chain {
     Settings s;
     std::array<FilterState,Settings::sectionCount> filters[2];
+    std::array<bool,moduleCount> filterDirty{};
     Shaper drive[2], clip[2];
     DriveMatch match;
     NoiseGate gate;
@@ -777,20 +842,21 @@ struct Chain {
         // Keep the base-rate history, replace only the old-rate FIR residual.
         for (auto* shaper:{&drive[0],&drive[1],&clip[0],&clip[1]}) {
             shaper->delta.fill(0);
-            shaper->head=0;
+            shaper->head=shaper->residual=0;
             shaper->pre=shaper->post={};
             shaper->colorState={};
         }
     }
     void resetFilters() {
         for (auto& channel:filters) channel.fill({});
+        filterDirty.fill(false);
         for (auto& ref:match.resampled) ref.post={};
         for (auto& shaper:drive) {
             shaper.bias=0;
             shaper.pre=shaper.post={};
         }
     }
-    Pair run(Pair x,int channels,const Fir& fir,Peaks& peaks)
+    Pair run(Pair x,int channels,const Fir& fir,Peaks& peaks,bool zeroLatency)
     {
         for (int c=0;c<channels;++c) x[c]*=s.in;
         for (int m:s.order) {
@@ -799,8 +865,9 @@ struct Chain {
                 Pair dry{},wetBand{};
                 for (int c=0;c<channels;++c) {
                     auto* ref=matchedOS?&match.resampled[c]:nullptr;
-                    x[c]=drive[c].process(x[c],s,fir,false,peaks,ref);
-                    dry[c]=drive[c].history.back();
+                    const double input=x[c];
+                    x[c]=drive[c].process(input,s,fir,false,peaks,ref,zeroLatency);
+                    dry[c]=zeroLatency?input:drive[c].history.back();
                     wetBand[c]=ref?x[c]-(dry[c]-ref->result[0]):x[c];
                 }
                 if (s.on[Drive]) {
@@ -817,11 +884,13 @@ struct Chain {
             } else if (m==Comp) {
                 compressor.process(x,channels,s,peaks);
             } else {
+                if (!s.hasFilters[m] && !filterDirty[m]) continue;
                 int start=m==HP?0:m==LP?2:m==A?4:4+Settings::eqSize;
                 int end=start+(m<=LP?2:Settings::eqSize);
+                filterDirty[m]=s.hasFilters[m];
                 for (int i=start;i<end;++i) {
                     const auto& b=s.sections[i];
-                    if (b.b0==1 && b.b1==0 && b.a1==0 && b.b2==0 && b.a2==0) {
+                    if (b.isIdentity()) {
                         filters[0][i]=filters[1][i]={};
                         continue;
                     }
@@ -830,12 +899,17 @@ struct Chain {
                 }
             }
         }
-        for (int c=0;c<channels;++c) x[c]=clip[c].process(x[c],s,fir,true,peaks)*s.out;
+        for (int c=0;c<channels;++c) x[c]=clip[c].process(x[c],s,fir,true,peaks,nullptr,zeroLatency)*s.out;
         return x;
     }
 };
 
 class Engine {
+    const bool zeroLatency;
+    Values processingValues(Values v) const {
+        if (zeroLatency) v[liveOS]=v[renderOS]=0;
+        return v;
+    }
     double rate=48000, smooth=0;
     Fir fir{};
     Chain current{}, old{};
@@ -898,6 +972,7 @@ class Engine {
         if (current.s.os!=previous) current.clearResamplers();
     }
 public:
+    explicit Engine(bool zero=false):zeroLatency(zero) {}
     double inputScale() const { return current.s.dry?1:current.s.in; }
     Peaks peaks;
     void prepare(double sr)
@@ -905,17 +980,28 @@ public:
         rate=sr;
         smooth=1-std::exp(-8/(.005*rate));
         duration=std::max(80,int(rate*.012));
-        fir.prepare();
+        if (!zeroLatency) fir.prepare();
     }
     void reset(const Values& v,bool render=false)
     {
-        offline=render;
+        offline=render && !zeroLatency;
         current={}; old={}; peaks={}; delay.fill({});
-        now=target=v;
+        now=target=processingValues(v);
         current.s.update(now,rate,offline);
         pos=fade=tick=0; moving=false; fresh=true;
     }
     void set(const Values& v,bool render=false)
+    {
+        if (zeroLatency) {
+            // Ignore host/preset oversampling values even in offline processing.
+            const auto effective=processingValues(v);
+            setEffective(effective,false);
+        } else {
+            setEffective(v,render);
+        }
+    }
+private:
+    void setEffective(const Values& v,bool render)
     {
         if (offline!=render) reset(v,render);
         if (fresh) {
@@ -926,20 +1012,24 @@ public:
             target=v; moving=true;
         }
     }
+public:
     Pair process(Pair x,int channels)
     {
         fresh=false;
         if (tick==0 && moving) update();
         tick=(tick+1)%8;
-        Pair dry=delay[pos];
-        delay[pos]=x;
-        pos=(pos+1)%latency;
+        Pair dry=x;
+        if (!zeroLatency) {
+            dry=delay[pos];
+            delay[pos]=x;
+            pos=(pos+1)%latency;
+        }
         for (int c=0;c<channels;++c)
             peaks.input=std::max(peaks.input,std::abs(x[c]*inputScale()));
-        Pair y=current.s.dry?dry:current.run(x,channels,fir,peaks);
+        Pair y=current.s.dry?dry:current.run(x,channels,fir,peaks,zeroLatency);
         if (fade) {
             Peaks ignore;
-            auto prev=old.s.dry?dry:old.run(x,channels,fir,ignore);
+            auto prev=old.s.dry?dry:old.run(x,channels,fir,ignore,zeroLatency);
             double blend=double(fade--)/duration;
             for (int c=0;c<channels;++c) y[c]+=blend*(prev[c]-y[c]);
         }

@@ -1,5 +1,6 @@
 #include "Dsp.h"
 #include "Analyzer.h"
+#include "DspCpuTests.h"
 #include <memory>
 #include <cstdio>
 #include <cstdlib>
@@ -485,8 +486,43 @@ void testCompressors()
     }
 }
 
+void zeroLatencyTests() {
+    Engine e(true), live(true);
+    for (int rate:{44100,48000,96000,192000}) {
+        e.prepare(rate);
+        live.prepare(rate);
+        for (bool offline:{false,true}) for (bool bypassed:{false,true}) for (int channels:{1,2}) {
+            auto v=defaults;
+            v[liveOS]=v[renderOS]=1;
+            v[bypass]=bypassed;
+            e.reset(v,offline);
+            for (int i=0;i<128;++i) {
+                const Pair impulse=i==0?Pair{.5,channels==2?-.25:0.}:Pair{};
+                check(e.process(impulse,channels)==impulse,"zero-latency impulse starts at sample zero");
+            }
+        }
+        auto v=defaults;
+        v[driveOn]=v[compOn]=v[compMode]=1;
+        v[character]=specs[character].norm(ColorTube);
+        auto alternate=v;
+        alternate[liveOS]=alternate[renderOS]=1;
+        e.reset(alternate,true);
+        live.reset(v);
+        for (int i=0;i<1024;++i) {
+            const Pair input{.37*std::sin(i*.67),.23*std::cos(i*.53)};
+            // Host mode switches must neither enable oversampling nor clear delay-free DSP state.
+            e.set(alternate,i%2==0);
+            live.set(v);
+            check(e.process(input,2)==live.process(input,2),"zero-latency live and offline null");
+        }
+    }
+}
+
 int main()
 {
+    zeroLatencyTests();
+    testCachedSettings(check);
+    testIdleFir(check);
     testDriveModels();
     testDriveMatching();
     testDriveDecay();
