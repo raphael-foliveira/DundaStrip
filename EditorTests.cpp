@@ -11,6 +11,7 @@
 #include <objidl.h>
 #include <gdiplus.h>
 #include <cstdio>
+#include <cstring>
 using namespace Steinberg;
 using namespace Steinberg::Vst;
 using namespace dundastrip;
@@ -640,7 +641,7 @@ int wmain(int argc,wchar_t** argv)
     patch[compMode]=0;
     require(component->setState(state(11,patch))==kResultOk,"restore Clean");
     ProcessSetup setup{kRealtime,kSample32,512,48000};
-    require(audio->setupProcessing(setup)==kResultOk && component->setActive(true)==kResultOk,"audio setup");
+    require(audio->setupProcessing(setup)==kResultOk && audio->getLatencySamples()==40 && component->setActive(true)==kResultOk,"audio setup");
     audio->setProcessing(true);
     float l[512],r[512],ol[512],orr[512];
     float* in[]={l,r}; float* out[]={ol,orr};
@@ -715,6 +716,46 @@ int wmain(int argc,wchar_t** argv)
     ctl->terminate();
     ctl->release();
     DestroyWindow(parent);
+    PClassInfo zeroInfo{};
+    require(f->getClassInfo(2,&zeroInfo)==kResultOk &&
+            std::strcmp(zeroInfo.name,"DundaStrip Zero Latency")==0,"zero-latency factory entry");
+    IComponent* zeroComponent=nullptr;
+    require(f->createInstance(zeroInfo.cid,IComponent::iid,(void**)&zeroComponent)==kResultOk &&
+            zeroComponent->initialize(&host)==kResultOk,"zero-latency component");
+    IAudioProcessor* zeroAudio=nullptr;
+    require(zeroComponent->queryInterface(IAudioProcessor::iid,(void**)&zeroAudio)==kResultOk,
+            "zero-latency audio interface");
+    TUID zeroControllerId{};
+    IEditController* zeroCtl=nullptr;
+    require(zeroComponent->getControllerClassId(zeroControllerId)==kResultOk &&
+            f->createInstance(zeroControllerId,IEditController::iid,(void**)&zeroCtl)==kResultOk &&
+            zeroCtl->initialize(&host)==kResultOk,"zero-latency controller");
+    auto zeroPreset=defaults;
+    zeroPreset[liveOS]=zeroPreset[renderOS]=1;
+    require(zeroCtl->setComponentState(state(11,zeroPreset))==kResultOk &&
+            zeroCtl->getParamNormalized(renderOS)==0,"zero-latency controller ignores saved oversampling");
+    ParameterInfo osParam{};
+    require(zeroCtl->getParameterInfo(renderOS,osParam)==kResultOk &&
+            (osParam.flags&ParameterInfo::kIsHidden) && !(osParam.flags&ParameterInfo::kCanAutomate),
+            "no zero-latency oversampling automation");
+    require(zeroComponent->setState(state(11,zeroPreset))==kResultOk,"zero-latency state");
+    for (auto mode:{kRealtime,kOffline}) {
+        setup.processMode=process.processMode=mode;
+        require(zeroAudio->setupProcessing(setup)==kResultOk && zeroAudio->getLatencySamples()==0 &&
+                zeroComponent->setActive(true)==kResultOk && zeroAudio->setProcessing(true)==kResultOk,
+                "zero-latency setup and reported latency");
+        std::fill_n(l,512,0.f); std::fill_n(r,512,0.f);
+        l[0]=.5f; r[0]=-.25f;
+        require(zeroAudio->process(process)==kResultOk &&
+                std::equal(l,l+512,ol) && std::equal(r,r+512,orr),"sample-zero signal through VST3 wrapper");
+        zeroAudio->setProcessing(false);
+        zeroComponent->setActive(false);
+    }
+    zeroAudio->release();
+    zeroComponent->terminate();
+    zeroComponent->release();
+    zeroCtl->terminate();
+    zeroCtl->release();
     f->release();
     quit();
     FreeLibrary(lib);

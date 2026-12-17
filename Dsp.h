@@ -530,11 +530,15 @@ struct Shaper {
     int head=0;
     double bias=0;
     double process(double x,const Settings& s,const Fir& fir,bool final,Peaks& peaks,
-                   MatchResampler* reference=nullptr)
+                   MatchResampler* reference=nullptr,bool zeroLatency=false)
     {
-        std::copy_backward(history.begin(),history.end()-1,history.end());
-        history[0]=x;
-        double delayed=history.back(), correction=0;
+        double delayed=x;
+        if (!zeroLatency) {
+            std::copy_backward(history.begin(),history.end()-1,history.end());
+            history[0]=x;
+            delayed=history.back();
+        }
+        double correction=0;
         bool active=final?s.clipping:s.on[Drive];
         const bool emphasis=!final && s.emphasize;
         if (!emphasis) { pre={}; post={}; }
@@ -790,7 +794,7 @@ struct Chain {
             shaper.pre=shaper.post={};
         }
     }
-    Pair run(Pair x,int channels,const Fir& fir,Peaks& peaks)
+    Pair run(Pair x,int channels,const Fir& fir,Peaks& peaks,bool zeroLatency)
     {
         for (int c=0;c<channels;++c) x[c]*=s.in;
         for (int m:s.order) {
@@ -799,8 +803,9 @@ struct Chain {
                 Pair dry{},wetBand{};
                 for (int c=0;c<channels;++c) {
                     auto* ref=matchedOS?&match.resampled[c]:nullptr;
-                    x[c]=drive[c].process(x[c],s,fir,false,peaks,ref);
-                    dry[c]=drive[c].history.back();
+                    const double input=x[c];
+                    x[c]=drive[c].process(input,s,fir,false,peaks,ref,zeroLatency);
+                    dry[c]=zeroLatency?input:drive[c].history.back();
                     wetBand[c]=ref?x[c]-(dry[c]-ref->result[0]):x[c];
                 }
                 if (s.on[Drive]) {
@@ -830,12 +835,17 @@ struct Chain {
                 }
             }
         }
-        for (int c=0;c<channels;++c) x[c]=clip[c].process(x[c],s,fir,true,peaks)*s.out;
+        for (int c=0;c<channels;++c) x[c]=clip[c].process(x[c],s,fir,true,peaks,nullptr,zeroLatency)*s.out;
         return x;
     }
 };
 
 class Engine {
+    const bool zeroLatency;
+    Values processingValues(Values v) const {
+        if (zeroLatency) v[liveOS]=v[renderOS]=0;
+        return v;
+    }
     double rate=48000, smooth=0;
     Fir fir{};
     Chain current{}, old{};
@@ -898,6 +908,7 @@ class Engine {
         if (current.s.os!=previous) current.clearResamplers();
     }
 public:
+    explicit Engine(bool zero=false):zeroLatency(zero) {}
     double inputScale() const { return current.s.dry?1:current.s.in; }
     Peaks peaks;
     void prepare(double sr)
@@ -905,17 +916,28 @@ public:
         rate=sr;
         smooth=1-std::exp(-8/(.005*rate));
         duration=std::max(80,int(rate*.012));
-        fir.prepare();
+        if (!zeroLatency) fir.prepare();
     }
     void reset(const Values& v,bool render=false)
     {
-        offline=render;
+        offline=render && !zeroLatency;
         current={}; old={}; peaks={}; delay.fill({});
-        now=target=v;
+        now=target=processingValues(v);
         current.s.update(now,rate,offline);
         pos=fade=tick=0; moving=false; fresh=true;
     }
     void set(const Values& v,bool render=false)
+    {
+        if (zeroLatency) {
+            // Ignore host/preset oversampling values even in offline processing.
+            const auto effective=processingValues(v);
+            setEffective(effective,false);
+        } else {
+            setEffective(v,render);
+        }
+    }
+private:
+    void setEffective(const Values& v,bool render)
     {
         if (offline!=render) reset(v,render);
         if (fresh) {
@@ -926,20 +948,24 @@ public:
             target=v; moving=true;
         }
     }
+public:
     Pair process(Pair x,int channels)
     {
         fresh=false;
         if (tick==0 && moving) update();
         tick=(tick+1)%8;
-        Pair dry=delay[pos];
-        delay[pos]=x;
-        pos=(pos+1)%latency;
+        Pair dry=x;
+        if (!zeroLatency) {
+            dry=delay[pos];
+            delay[pos]=x;
+            pos=(pos+1)%latency;
+        }
         for (int c=0;c<channels;++c)
             peaks.input=std::max(peaks.input,std::abs(x[c]*inputScale()));
-        Pair y=current.s.dry?dry:current.run(x,channels,fir,peaks);
+        Pair y=current.s.dry?dry:current.run(x,channels,fir,peaks,zeroLatency);
         if (fade) {
             Peaks ignore;
-            auto prev=old.s.dry?dry:old.run(x,channels,fir,ignore);
+            auto prev=old.s.dry?dry:old.run(x,channels,fir,ignore,zeroLatency);
             double blend=double(fade--)/duration;
             for (int c=0;c<channels;++c) y[c]+=blend*(prev[c]-y[c]);
         }
