@@ -151,6 +151,100 @@ inline Cut bandSections(const Values& v,int id,double rate)
     double g=plain(id+db,v[id+db]);
     return {type==Bell ? bellSection(rate,f,g,width) : shelfSection(rate,f,g,width,type==LowShelf),{}};
 }
+// Analogue mode uses its own tapers and four minimum-phase bands. The
+// calibration curves describe the sound at the printed knob positions.
+namespace consoleEq {
+template<size_t N> inline double interpolate(double x,const double (&values)[N])
+{
+    const double p=std::clamp(x,0.,1.)*(N-1);
+    const int i=std::min(int(p),int(N)-2);
+    return values[i]+(p-i)*(values[i+1]-values[i]);
+}
+
+// Match the analogue bell's DC, peak, lower skirt and Nyquist magnitudes.
+// In the bilinear variable t = tan(w/2)/tan(w0/2), each squared magnitude
+// is (1-k*t^2)^2 + d^2*t^2. Use the minimum-phase square root of each.
+inline Biquad peak(double rate,double freq,double db,double width)
+{
+    const double f=std::min(freq,rate*.46);
+    const double w=pi*f/rate, k=std::tan(w);
+    const double ny=rate/(2*f), tail=1/(ny-1/ny);
+    const double t=std::pow(std::tan(.65*w)/k,2);
+    const double skirt=std::pow(.65/(1-.65*.65),2)*(1-t)*(1-t)/t;
+    const double g=gain(db);
+    auto poly=[&](double a) {
+        const double b=a*tail*tail, z=std::sqrt(1+b);
+        const double d=k*std::sqrt(std::max(1.e-12,2*(z-1)-b*t+a*skirt));
+        return std::array<double,3>{k*k+z+d,2*(k*k-z),k*k+z-d};
+    };
+    const auto num=poly(g/(width*width)), den=poly(1/(g*width*width));
+    return {num[0]/den[0],num[1]/den[0],num[2]/den[0],den[1]/den[0],den[2]/den[0]};
+}
+
+inline Cut sections(const Values& v,int id,int n,double rate)
+{
+    if (v[id+consoleGain]==.5) return {};
+    const double db=plain(id+consoleGain,v[id+consoleGain]);
+    const double amount=std::abs(db)/15, pos=v[id+consoleHz], shape=v[id+consoleShape];
+    const double sign=db<0?-1:1;
+    // The electrical centre and the front-panel legend differ. Track the
+    // centre against shaft position, independently of the displayed scale.
+    static constexpr double centres[][21]={
+        {38.8,40.2,41.8,45.9,51.2,58.4,68.1,81.3,100.5,127.6,167.8,216,233,251,269,288,309,336,370,393,416},
+        {145,151,158,171,188,212,247,294,365,472,595,832,919,1027,1163,1308,1453,1601,1760,1898,2046},
+        {635,663,693,758,852,968,1117,1325,1657,2208,2725,3844,4258,4723,5122,5596,6165,6865,7742,8483,9264},
+        {1365,1445,1598,1835,2125,2565,3290,4380,4820,5340,6060,6550,7230,7980,8900,10150,11820,14070,16580,18300,20000}
+    };
+    const double f=interpolate(pos,centres[n]);
+    if (n==0) {
+        if (shape<.5) {
+            static constexpr double gains[]={0,1.67,3.58,5.04,6.52,7.8,8.91,11.1,12.88,15.16,17.09};
+            static constexpr double corners[]={185,205,229,250,272,292,312,354,392,446,499};
+            double g=interpolate(amount,gains);
+            const double fc=interpolate(amount,corners)*(f+3)/171.;
+            return {shelfSection(rate,fc,sign*g,.5-.056*std::pow(g/17,2),true),{}};
+        }
+        static constexpr double gains[]={0,2.23,4.64,6.4,8.12,9.58,10.82,13.25,15.14,17.55,19.56};
+        static constexpr double widths[]={2.12,1.87,1.62,1.47,1.33,1.22,1.14,.99,.89,.77,.687};
+        const double g=interpolate(amount,gains)-.45*std::abs(2*pos-1)*amount;
+        const double width=interpolate(amount,widths)*(1+.22*std::max(0.,pos-.5));
+        return {peak(rate,f,sign*g,width),{}};
+    }
+    if (n==3) {
+        if (shape<.5) {
+            static constexpr double gains[]={0,.55,1.66,2.79,4.03,5.43,6.83,8.75,10.59,12.59,14.43};
+            static constexpr double corners[]={3950,3800,3595,3400,3190,2975,2765,2500,2270,2035,1842};
+            static constexpr double mult[]={.222,.445,1.03,1.62,3.0};
+            double g=interpolate(amount,gains);
+            double fc=interpolate(amount,corners)*interpolate(pos,mult);
+            const double edge=std::pow(1-pos,2);
+            double drop=edge*g*(.73-.38*amount)+g*.045;
+            double lift=.09*edge+.02;
+            return {shelfSection(rate,std::min(rate*.43,fc),sign*g*(1+lift),.554-.0053*g+.015*edge,false),
+                    shelfSection(rate,std::min(rate*.39,11100.),-sign*drop,.5,false)};
+        }
+        static constexpr double gains[]={0,.93,2.78,4.49,6.25,8.11,9.9,12.25,14.38,16.65,18.68};
+        static constexpr double widths[]={.8,.75,.674,.61,.554,.50,.456,.405,.36,.32,.287};
+        const double width=interpolate(amount,widths)*(1+.12*std::pow(f/(.45*rate),2));
+        return {peak(rate,f,sign*(interpolate(amount,gains)+.9*(pos-.5)*amount),width),{}};
+    }
+    // The two midrange gain pots have different tapers. A tighter Q also
+    // increases the peak gain, while large boosts and cuts broaden the bell.
+    static constexpr double lowGain[]={-15.79,-15.11,-14.42,-12.59,-9.72,-8.12,-6.15,-4.72,-3,-1.63,0,.86,1.64,3.01,4.19,5.71,7,8.71,9.91,13.16,15.79};
+    static constexpr double highGain[]={-15.74,-14.2,-12.55,-10.77,-8.89,-7.4,-5.86,-4.25,-2.66,-.85,0,.86,2.68,4.26,5.88,7.42,8.9,10.79,12.55,14.21,15.75};
+    static constexpr double widthScale[]={3.48,3,2.59,2.07,1.74,1.52,1.37,1.25,1.155,1.073,1,.952,.88,.76,.675,.62,.58,.55,.525,.51,.5};
+    static constexpr double focus[]={1,.8,.62,.41,.28,.18,.12,.08,.05,.02,0,-.01,-.02,-.03,-.04,-.05,-.05,-.04,-.03,-.01,0};
+    const double tight=interpolate(shape,focus);
+    const double raw=std::abs(interpolate(v[id+consoleGain],n==1?lowGain:highGain));
+    const double offset=pos-.5;
+    const double pot=offset*offset*.48-.92*offset;
+    const double g=raw+2.45*(1-std::exp(-raw/6))*tight+
+        amount*(pot*(1-tight)*(1-.48*shape)+tight*(.1+offset*offset*(offset<0?4.1:1.3)));
+    const double width=1.083*std::exp(-.0576*raw)*interpolate(shape,widthScale)
+        *(1+tight*(offset*offset*(offset<0?.52:.09)-.043*raw/15));
+    return {peak(rate,f,sign*g,width),{}};
+}
+} // namespace consoleEq
 inline double compressionDb(double over,double slope,double width)
 {
     if (over<=-.5*width) return 0;
@@ -199,7 +293,8 @@ struct Settings {
             sections[2*i]=c[0];
             sections[2*i+1]=c[1];
             for (int n=0;n<6;++n) {
-                auto pair=bandSections(v,band(i,n),rate);
+                auto pair=v[eqModeA+i]<.5 ? bandSections(v,band(i,n),rate)
+                    : n<4 ? consoleEq::sections(v,consoleBand(i,n),n,rate) : Cut{};
                 int offset=4+eqSize*i+2*n;
                 sections[offset]=pair[0];
                 sections[offset+1]=pair[1];

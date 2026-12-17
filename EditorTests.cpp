@@ -60,7 +60,7 @@ int wmain(int argc,wchar_t** argv)
         auto stream=owned(new MemoryStream);
         stream->write(&version,sizeof(version),nullptr);
         const int count=version==1?int(compMakeup):version==2?int(liveOS):version<5?int(polarity):
-                        version==5?int(gateHold):version==6?int(emphasisGain):version==7?int(bandSlopes):int(parameterCount);
+                        version==5?int(gateHold):version==6?int(emphasisGain):version==7?int(bandSlopes):version==8?int(eqModeA):int(parameterCount);
         stream->write(values.data(),sizeof(double)*count,nullptr);
         stream->seek(0,IBStream::kIBSeekSet,nullptr);
         return stream;
@@ -116,7 +116,21 @@ int wmain(int argc,wchar_t** argv)
                 plain(emphasisGain,val(emphasisGain))==36*value-18 &&
                 val(bandSlopes)==1./3,"v7 emphasis and slope migration");
     }
-    require(ctl->setComponentState(state(8,defaults))==kResultOk,"v8 load");
+    legacy=defaults;
+    for (int base=consoleBands;base<parameterCount;base+=4) {
+        ParameterInfo param{};
+        require(ctl->getParameterInfo(base,param)==kResultOk && (param.flags&ParameterInfo::kIsHidden) &&
+                !(param.flags&ParameterInfo::kCanAutomate),"legacy console band switches hidden");
+        legacy[base]=0;
+        legacy[base+consoleGain]=.83;
+        legacy[base+consoleHz]=.3;
+        legacy[base+consoleShape]=1;
+    }
+    require(ctl->setComponentState(state(9,legacy))==kResultOk,"v9 legacy console switches");
+    for (int base=consoleBands;base<parameterCount;base+=4)
+        require(val(base)==1 && val(base+consoleGain)==.5 && val(base+consoleHz)==.3 &&
+                val(base+consoleShape)==1,"bypassed console bands recall flat");
+    require(ctl->setComponentState(state(8,defaults))==kResultOk && !val(eqModeA) && !val(eqModeB),"v8 loads in Graphic mode");
     String128 label{};
     double normalized=0;
     require(ctl->getParamStringByValue(ratio,1,label)==kResultOk &&
@@ -156,12 +170,29 @@ int wmain(int argc,wchar_t** argv)
         return hash;
     };
     auto drag=[&](int x,int y,int u,int v,WPARAM keys=0) {
+        // A physical Alt press must not turn a simulated drag into an
+        // axis lock or a simulated click into a bypass. Thread-local only.
+        BYTE keyboard[256]{};
+        GetKeyboardState(keyboard);
+        keyboard[VK_MENU]=keyboard[VK_LMENU]=keyboard[VK_RMENU]=0;
+        SetKeyboardState(keyboard);
         SendMessageW(child,WM_LBUTTONDOWN,keys,MAKELPARAM(x,y));
         SendMessageW(child,WM_MOUSEMOVE,keys|MK_LBUTTON,MAKELPARAM(u,v));
         SendMessageW(child,WM_LBUTTONUP,0,MAKELPARAM(u,v));
         render();
     };
     auto click=[&](int x,int y){drag(x,y,x,y);};
+    auto altClick=[&](int x,int y){
+        BYTE keys[256]{};
+        GetKeyboardState(keys);
+        keys[VK_MENU]=keys[VK_LMENU]=0x80;
+        SetKeyboardState(keys);
+        SendMessageW(child,WM_LBUTTONDOWN,0,MAKELPARAM(x,y));
+        SendMessageW(child,WM_LBUTTONUP,0,MAKELPARAM(x,y));
+        keys[VK_MENU]=keys[VK_LMENU]=0;
+        SetKeyboardState(keys);
+        render();
+    };
     auto wheel=[&](int x,int y,int step) {
         POINT pt{x,y};
         ClientToScreen(child,&pt);
@@ -171,9 +202,176 @@ int wmain(int argc,wchar_t** argv)
     render(argc>2?argv[2]:nullptr);
     auto viewHeight=[&](){ ViewRect size{}; view->getSize(&size); return size.getHeight(); };
     require(viewHeight()==814,"tall EQ by default");
+    // Both Graphic EQs open independently. Edits stay with the panel
+    // that captured the mouse, even when it crosses the centre divider.
+    click(222,380);
+    click(876,440);
+    require(val(band(0,0)) && val(band(1,0)) && val(band(0,0,db))>.5 &&
+            val(band(1,0,db))<.5,"split graph placements");
+    drag(222,380,760,402);
+    require(val(band(0,0,hz))==1 && val(band(1,0,hz))<.7,"drag remains on A");
+    wheel(876,440,1);
+    require(val(band(1,0,q))>defaults[band(1,0,q)] && val(band(0,0,q))==defaults[band(0,0,q)],"split wheel edits B");
+    click(687,175);
+    drag(722,175,722,130);
+    require(val(band(1,0,db))>.5 && val(band(0,0,db))<.6,"focus B edits selected band");
+    auto gainBeforeExit=val(band(1,0,db));
+    click(123,175); // Click the X itself.
+    require(val(band(1,0,db))==gainBeforeExit && !val(eqModeA) && !val(eqModeB),"exit focus preserves both EQs");
+    require(ctl->setComponentState(state(9,defaults))==kResultOk,"restore flat EQs");
+    SendMessageW(child,WM_TIMER,1,0);
+    render();
+    click(175,175);
+    click(1000,175);
+    require(val(eqModeA)==1 && val(eqModeB)==0,"independent analogue modes");
+    int lf=consoleBand(0,0),lm=consoleBand(0,1);
+    drag(155,321,155,290);
+    drag(98,475,98,502);
+    drag(411,321,411,341);
+    drag(468,475,468,502);
+    click(212,475);
+    drag(667,321,667,307);
+    drag(923,321,923,296);
+    require(val(lf+consoleGain)>.5 && val(lf+consoleHz)<.5 && val(lf+consoleShape)==1 &&
+            plain(lm+consoleShape,val(lm+consoleShape))>1.5,"console gestures");
+    render(argc>8?argv[8]:nullptr);
+    auto oldGain=val(lf+consoleGain);
+    click(905,175);
+    require(!val(eqModeA) && val(lf+consoleGain)==oldGain && !val(band(0,0)),"graph recall");
+    click(1000,175);
+    require(val(lf+consoleGain)==oldGain,"analogue recall");
+    click(143,175);
+    click(1000,175);
+    require(val(eqModeA) && val(eqModeB),"enable both analogue panels");
+    drag(611,287,611,305);
+    drag(737,287,737,265);
+    drag(863,287,863,319);
+    drag(989,287,989,276);
+    drag(989,399,989,430);
+    drag(863,510,863,489);
+    drag(217,399,217,426);
+    click(989,512);
+    require(val(consoleBand(1,0)+consoleGain)<.5 && val(lf+consoleGain)==oldGain &&
+            val(consoleBand(1,3)+consoleShape)==1 && val(consoleBand(1,2)+consoleShape)>.5 &&
+            val(lm+consoleHz)<.5 && val(consoleBand(1,1)+consoleHz)==.5,"independent dual editing");
+    render(argc>10?argv[10]:nullptr);
+    Values before{};
+    for (int p=0;p<parameterCount;++p) before[p]=val(p);
+    click(812,175);
+    render(argc>15?argv[15]:nullptr);
+    click(290,175);
+    render(argc>16?argv[16]:nullptr);
+    click(290,175);
+    click(690,175);
+    auto inspected=render(nullptr,true);
+    SendMessageW(child,WM_MOUSEMOVE,0,MAKELPARAM(515,388));
+    require(render(argc>14?argv[14]:nullptr,true)!=inspected,"analogue response probe");
+    click(600,388);
+    SendMessageW(child,WM_KEYDOWN,VK_DELETE,0);
+    click(50,175);
+    require(render(nullptr,true)!=inspected,"inspect EQ A from EQ B");
+    click(90,175);
+    require(render(nullptr,true)==inspected,"inspect EQ B again");
+    for (int p=0;p<parameterCount;++p) require(val(p)==before[p],"viewing graph changed audio parameters");
+    auto handle=[&](int base,int height=336) {
+        double f=plain(base+consoleHz,val(base+consoleHz));
+        double gain=plain(base+consoleGain,val(base+consoleGain));
+        return POINT{std::lround(70+958*std::log10(f/20.)/3),std::lround(220+height*(.5-gain/48.))};
+    };
+    int highB=consoleBand(1,3);
+    auto highPos=handle(highB);
+    click(highPos.x,highPos.y);
+    click(693,175);
+    require(!val(highB+consoleShape),"Curve Bell off");
+    click(693,175);
+    require(val(highB+consoleShape)==1,"Curve Bell on");
+    SendMessageW(child,WM_RBUTTONDOWN,0,MAKELPARAM(highPos.x,highPos.y));
+    render();
+    for (int p=0;p<parameterCount;++p)
+        require(val(p)==(p==highB+consoleGain?.5:before[p]),"right-click resets only high gain");
+    drag(highPos.x,388,highPos.x,367);
+    require(val(highB+consoleGain)>.5,"flat point still editable");
+    auto qPos=handle(consoleBand(1,2));
+    altClick(qPos.x,qPos.y);
+    require(val(consoleBand(1,2)+consoleGain)==.5 &&
+            val(consoleBand(1,2)+consoleShape)==before[consoleBand(1,2)+consoleShape],"Alt-click retains mid Q");
+    require(ctl->setComponentState(state(9,before))==kResultOk,"restore after gain resets");
+    SendMessageW(child,WM_TIMER,1,0);
+    render();
+    const int midB=consoleBand(1,1);
+    auto start=handle(midB);
+    click(start.x,start.y);
+    SendMessageW(child,WM_MOUSEMOVE,0,MAKELPARAM(516,388));
+    render(argc>12?argv[12]:nullptr);
+    SendMessageW(child,WM_LBUTTONDOWN,0,MAKELPARAM(start.x,start.y));
+    auto motion=[&](int dx,int dy,WPARAM flags) {
+        SendMessageW(child,WM_MOUSEMOVE,MK_LBUTTON|flags,MAKELPARAM(start.x+dx,start.y+dy));
+    };
+    motion(-60,-14,0);
+    double levelB=val(midB+consoleGain);
+    require(std::abs((levelB-before[midB+consoleGain])*30-2)<1.e-6 &&
+            handle(midB).x==start.x-60,"handle follows graph grid across calibrated taper");
+    motion(-60,-40,MK_CONTROL);
+    double widthB=val(midB+consoleShape);
+    require(widthB<before[midB+consoleShape] && val(midB+consoleGain)==levelB,"live Ctrl narrows mid Q");
+    render(argc>13?argv[13]:nullptr);
+    motion(-60,-33,0);
+    SendMessageW(child,WM_LBUTTONUP,0,MAKELPARAM(start.x-60,start.y-33));
+    require(std::abs((levelB-val(midB+consoleGain))*30-1)<1.e-6 &&
+            val(midB+consoleShape)==widthB,"release Ctrl resumes gain without jump");
+    render();
+    auto moved=handle(midB);
+    wheel(moved.x,moved.y,1);
+    require(val(midB+consoleShape)<widthB,"analogue wheel narrows Q");
+    double oldB=val(midB+consoleGain);
+    drag(483,175,483,156);
+    require(val(midB+consoleGain)>oldB && render(nullptr,true)!=inspected,"edit analogue gain from graph");
+    drag(533,175,533,175,MK_CONTROL);
+    drag(663,175,663,175,MK_CONTROL);
+    require(val(midB+consoleHz)==.5 && val(midB+consoleShape)==.5,"analogue graph knob resets");
+    for (int n=0;n<4;++n) {
+        int id=consoleBand(1,n);
+        auto pos=handle(id);
+        double shape=val(id+consoleShape), g=val(id+consoleGain);
+        drag(pos.x,pos.y,pos.x,pos.y-500,MK_CONTROL);
+        require(val(id+consoleGain)==g && val(id+consoleShape)==(outerBand(n)?shape:0.),"respect Q limits");
+        drag(pos.x,pos.y,pos.x+1000,pos.y-300);
+        require(val(id+consoleHz)==1 && val(id+consoleGain)==1,"upper analogue limits");
+        pos=handle(id);
+        drag(pos.x,pos.y,pos.x-1000,pos.y+300);
+        require(val(id+consoleHz)==0 && val(id+consoleGain)==0,"lower analogue limits");
+        pos=handle(id);
+        drag(pos.x,pos.y,pos.x,pos.y+500,MK_CONTROL);
+        require(val(id+consoleShape)==(outerBand(n)?shape:1.),"outer shapes and broad Q limit");
+    }
+    for (int p=0;p<consoleBand(1,0);++p) require(before[p]==val(p),"analogue B edits stay isolated");
+    require(ctl->setComponentState(state(9,before))==kResultOk,"restore before dual gestures");
+    SendMessageW(child,WM_TIMER,1,0);
+    render();
+    click(812,175);
+    click(143,175);
+    click(989,512);
+    require(val(highB+consoleShape)==0,"Bell state shared with knob panel");
+    click(989,512);
+    altClick(989,399);
+    require(val(highB+consoleGain)==.5 && val(highB+consoleShape)==1 &&
+            val(highB+consoleHz)==before[highB+consoleHz],"Alt-click on frequency resets gain only");
+    click(570,175);
+    require(!val(bOn) && val(aOn),"dual EQ B bypass");
+    click(570,175);
+    click(905,175);
+    require(val(eqModeA) && !val(eqModeB),"open EQ B graph from dual view");
+    click(175,175);
+    SendMessageW(child,WM_RBUTTONDOWN,0,MAKELPARAM(212,475));
+    render();
+    require(val(lf+consoleGain)==.5 && val(lf+consoleHz)==before[lf+consoleHz] &&
+            val(lf+consoleShape)==1,"right-click on Bell clears only gain");
+    require(ctl->setComponentState(state(9,defaults))==kResultOk,"reset modes");
+    SendMessageW(child,WM_TIMER,1,0);
+    render();
     // Bypassing the other EQ must make its stored curve completely invisible.
     for (int side:{0,1}) {
-        click(side?136:62,175);
+        click(side?90:50,175);
         auto probe=defaults;
         int other=side?aOn:bOn;
         auto graph=[&](){
@@ -195,13 +393,15 @@ int wmain(int argc,wchar_t** argv)
         int n=0;
         for (auto shape:{LowShelf,HighPass,HighShelf,LowPass,Bell,Bell}) {
             int id=band(side,n++);
+            if (val(id)!=1 || plain(id+kind,val(id+kind))!=shape)
+                std::fprintf(stderr,"EQ %d band %d expected %d, got %.2f enabled %.1f freq %.3f\n",side,n,int(shape),plain(id+kind,val(id+kind)),val(id),val(id+hz));
             require(val(id)==1 && plain(id+kind,val(id+kind))==shape,"six graph placements");
             require(std::abs(plain(id+q,val(id+q))-initialQ(shape))<1.e-7,"placement Q");
             if (isPass(shape)) require(val(id+db)==.5 && val(slopeId(id))==1./3,"neutral pass defaults");
         }
         click(211,175);
-        drag(960,175,960,142);
-        drag(960,175,960,175,MK_CONTROL);
+        drag(814,175,814,142);
+        drag(814,175,814,175,MK_CONTROL);
         require(std::abs(plain(band(side,0,q),val(band(side,0,q)))-smoothQ)<1.e-7,"shelf Q reset");
         for (auto shape:{HighPass,LowPass}) {
             probe=defaults;
@@ -222,20 +422,20 @@ int wmain(int argc,wchar_t** argv)
             SendMessageW(child,WM_KEYDOWN,VK_RETURN,0);
             require(std::abs(plain(base+q,val(base+q))-3)<1.e-6 && val(base+db)==.75,"Tab skips stored gain");
             render();
-            wheel(820,175,-1);
+            wheel(720,175,-1);
             require(val(slopeId(base))==0,"6 dB slope");
             double savedQ=val(base+q);
             drag(570,409,600,330);
             wheel(600,409,1);
-            drag(960,175,960,140);
+            drag(814,175,814,140);
             require(val(base+q)==savedQ && val(base+hz)>.54 && val(base+db)==.75,"6 dB frequency only");
             render(argc>6 && side==1 && shape==LowPass?argv[6]:nullptr);
             for (int step=1;step<=3;++step) {
-                wheel(820,175,1);
+                wheel(720,175,1);
                 require(val(slopeId(base))==step/3. && val(base+q)==savedQ,"resonance retained on slope change");
             }
             render(argc>5 && side==0 && shape==HighPass?argv[5]:nullptr);
-            drag(820,175,820,175,MK_CONTROL);
+            drag(720,175,720,175,MK_CONTROL);
             require(val(slopeId(base))==1./3,"reset to 12 dB");
         }
         probe=defaults;
@@ -268,6 +468,29 @@ int wmain(int argc,wchar_t** argv)
     require(val(gateHold)==defaults[gateHold],"hold reset");
     drag(540,587,540,455);
     require(viewHeight()==682,"compact graph");
+    click(1000,175);
+    render(argc>9?argv[9]:nullptr);
+    click(143,175);
+    click(1000,175);
+    render(argc>11?argv[11]:nullptr);
+    drag(737,404,737,385);
+    require(val(eqModeB) && val(consoleBand(1,1)+consoleShape)>.5 &&
+            val(consoleBand(0,1)+consoleShape)==.5,"compact dual panel");
+    drag(737,404,737,404,MK_CONTROL);
+    click(289,175);
+    click(175,175);
+    auto compactPos=handle(lf,204);
+    drag(compactPos.x,compactPos.y,compactPos.x+45,compactPos.y-17);
+    require(val(lf+consoleHz)>.5 && std::abs(plain(lf+consoleGain,val(lf+consoleGain))-4)<1.e-6,"compact handle mapping");
+    drag(428,175,428,175,MK_CONTROL);
+    drag(533,175,533,175,MK_CONTROL);
+    click(810,175);
+    require(val(eqModeA) && val(eqModeB),"compact A graph leaves model unchanged");
+    click(143,175);
+    click(395,175);
+    require(!val(eqModeA) && val(eqModeB),"open EQ A graph from dual view");
+    click(905,175);
+    click(175,175);
     require(ctl->setParamNormalized(band(0,0,hz),defaults[band(0,0,hz)])==kResultOk,"reset test frequency");
     SendMessageW(child,WM_TIMER,1,0);
     render();
@@ -324,7 +547,7 @@ int wmain(int argc,wchar_t** argv)
     require(g>val(band(0,2,db)) && width==val(band(0,2,q)),"resume gain during drag");
     SendMessageW(child,WM_LBUTTONUP,0,MAKELPARAM(604,257));
     render();
-    click(136,175);
+    click(90,175);
     const double originalA=val(band(0,2,db));
     click(283,175); click(439,175);
     drag(542,322,483,347);
@@ -358,7 +581,10 @@ int wmain(int argc,wchar_t** argv)
     patch[band(1,5,kind)]=specs[band(1,5,kind)].norm(LowPass);
     patch[slopeId(band(1,0))]=0;
     patch[slopeId(band(1,5))]=1;
-    require(component->setState(state(8,patch))==kResultOk,"processor state");
+    patch[eqModeB]=1;
+    patch[consoleBand(1,1)+consoleGain]=.35;
+    patch[consoleBand(1,3)+consoleShape]=1;
+    require(component->setState(state(9,patch))==kResultOk,"processor state");
     auto saved=owned(new MemoryStream);
     require(component->getState(saved)==kResultOk,"save preset");
     saved->seek(0,IBStream::kIBSeekSet,nullptr);
@@ -399,7 +625,13 @@ int wmain(int argc,wchar_t** argv)
     render(argc>4?argv[4]:nullptr);
     SendMessageW(child,WM_LBUTTONDBLCLK,0,MAKELPARAM(540,455));
     require(viewHeight()==814,"restore tall EQ");
+    click(143,175);
     render(argc>3?argv[3]:nullptr);
+    click(812,175);
+    render(argc>18?argv[18]:nullptr);
+    click(812,175);
+    click(905,175);
+    render(argc>17?argv[17]:nullptr);
     view->setFrame(nullptr);
     audio->setProcessing(false);
     component->setActive(false);

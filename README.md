@@ -2,11 +2,17 @@
 
 **A reorderable channel strip by DundasDSP for Windows x64 VST3 hosts.**
 
-[Download the Windows VST3](https://github.com/raphael-foliveira/DundaStrip/releases/latest) · [Installation](#installation) · [Controls](#graph-and-controls) · [Build from source](#rebuild-and-verify)
+[Download the Windows VST3](https://github.com/raphael-foliveira/DundaStrip/releases/latest) · [Installation](#installation) · [Controls](#graphic-eq) · [Build from source](#rebuild-and-verify)
 
-Drag the high-pass filter, low-pass filter, gate, two six-band EQs, Drive, and compressor into any of 5,040 orders. Input gain stays first and the output clipper stays last. EQ A and EQ B are independent. Drive has its own matched high shelves for frequency-selective saturation.
+Drag the high-pass filter, low-pass filter, gate, two EQs, Drive, and compressor into any of 5,040 orders. Input gain stays first and the output clipper stays last. Each EQ offers a [six-band Graphic EQ](#graphic-eq) and a [four-band Console EQ](#console-eq). Drive has its own matched high shelves for frequency-selective saturation.
 
-![Independent EQ curves with Drive emphasis, gate and compressor enabled](Example.png)
+![Graphic EQ A and Console EQ B beside each other](Example.png)
+
+## Working with both EQs
+
+The editor opens with EQ A on the left and EQ B on the right. Each side has its own power switch, processing model and selected band. You can edit two Graphic EQs, two Console EQs or one of each. Each Console EQ can show its knobs or its curve independently.
+
+Click **Focus** on either side to give that EQ the whole panel. Switch between **A** and **B** while focused, then click **× Focus** beside those tabs to return to both EQs. These view changes leave both EQs processing in their original positions. Drag the grip under the EQs to adjust the panel height.
 
 ## First listen
 
@@ -24,15 +30,47 @@ Use EQ A and EQ B for broader tone shaping. For example, cut a boxy resonance be
 
 ## Signal flow
 
-- Drag any middle tile to another position. Release to apply the preview. The small power icons bypass individual stages. Clicking an EQ tile also opens its graph.
+- Drag any middle tile to another position. Release to apply the preview. The small power icons bypass individual stages. Clicking an EQ tile also opens its controls.
 - Input gain and the final clipper keep their positions. The knob in the Input tile spans ±24 dB. The **Ø** button beside it inverts the polarity of both input channels. The fixed output trim stays active when the clipper alone is off. The top-right power icon toggles the entire strip. Mint means active and amber means bypassed.
 - High-pass and low-pass move independently. The number above each knob selects 6, 12, 18 or 24 dB/octave. Each Butterworth filter has a −3 dB corner. Dotted blue shows the combined cut response even if the filters occupy different positions.
 - New instances have both EQs flat and the final hard clipper at 0 dBFS. The high-pass starts at 20 Hz and the low-pass at 22 kHz. Both filters, Gate, Drive, and Comp start off. Input and output trims start at unity. At low sample rates the actual filter corner is capped at 47% of the sample rate.
 - IN and OUT show sample peaks in dBFS after the respective trims. The compressor GR meter shows attenuation in dB. Positive output trim can exceed the clip threshold. This is a sample clipper, with no true-peak guarantee.
 
-## Graph and controls
+## Console EQ
 
-Each EQ has six band slots. All twelve slots start disabled. Click anywhere on the graph to create the first point. Select any slot with its numbered button and use the adjacent power switch. The solid line shows the selected EQ. Its curve dims when bypassed so you can still edit it. The dashed line shows the other EQ only when that stage is active. The points show individual settings, so they can sit away from the total curve.
+Select **Console** on either EQ to use its four-band controls. Moving an EQ in the signal chain keeps its controls on the same side of the editor.
+
+![Two independent four-band Console EQs on either side of Drive](Console.png)
+
+Click **Curve** on either panel to inspect and edit its four bands. The solid line shows the selected EQ. The dashed line shows the other active EQ, and the dotted line shows the separate filters. Hover over the graph to measure the selected EQ at a frequency. Click **Knobs** to return. Switching views leaves the audio unchanged.
+
+![Inspecting a Console EQ response with the other EQ shown as a dashed curve](Response.png)
+
+Drag a colored point horizontally for frequency and vertically for gain. The highlighted area shows the band's limits. Points follow the console markings, so they can sit away from the measured response. Select **LF**, **LMF**, **HMF** or **HF** to bring a point to the front and adjust its matching knobs above the graph.
+
+- On either mid band, hold Ctrl during a drag to change Q. Drag up or scroll up on a point to narrow the bell. Release Ctrl to resume changing gain. The symbols beside each Q knob show narrow on the left and wide on the right.
+- On the low and high bands, click **Bell** to toggle the shape. A lit button selects a bell. When the light is off, the band is a shelf. Ctrl+Alt-clicking the point also toggles Bell.
+- Ctrl-scroll a point for gain. Hold Shift for precision or start a drag with Alt to lock the first axis moved. Double-click a point to type frequency, then press Tab for gain and, where available, Q.
+- Right-click or Alt-click a point, knob, or band label to reset that band’s gain to 0 dB. Its frequency, Q and Bell setting stay in place, and the point stays available for dragging. Use the EQ power button to bypass the whole stage.
+
+**Graphic** and **Console** select the processing model. Each stage stores both sets of controls and uses only the selected one. Graphic restores the editable six-band EQ. Visible curves share the strip's input or output spectrum. Analysis pauses when only knobs are visible.
+
+| Band | Frequency scale | Shape |
+| --- | --- | --- |
+| Low · black | 30–450 Hz | Shelf or bell |
+| Low mid · blue | 200 Hz–2.5 kHz | Bell with variable Q |
+| High mid · green | 600 Hz–7 kHz | Bell with variable Q |
+| High · red | 1.5–16 kHz | Shelf or bell |
+
+All four bands start at 0 dB. The gain knobs span ±15 dB. Turn a mid-band Q knob left for a narrower bell (up to Q 3) or right for a broader one (down to Q 0.5). Drag a knob or its value, hold Shift for fine changes, Ctrl-click to reset, or double-click to type. Tab advances through the numeric controls.
+
+The Console model uses measurements of the Black EQ in bx_console SSL 4000 E. Treat the readouts as console markings. The measured peak frequency and gain can differ from the markings, and the curves change shape with gain. The model covers the EQ response only. It adds no console noise, distortion or channel variation and runs without bx_console.
+
+At 48 kHz, a comparison of the two VST3s across 200 single-band settings measured a 0.13 dB RMS difference in magnitude response, with a maximum sampled difference of 1.02 dB. The test compared low-level impulse responses against each plug-in's flat response at 162 log-spaced FFT bins per setting from approximately 20 Hz to 20 kHz. Filters, dynamics and added coloration were off.
+
+## Graphic EQ
+
+In **Graphic**, each EQ has six band slots. All twelve slots start disabled. Click anywhere on the graph to create the first point. Select any slot with its numbered button and use the adjacent power switch. The solid line shows the selected EQ. Its curve dims when bypassed so you can still edit it. The dashed line shows the other EQ only when that stage is active. The points show individual settings, so they can sit away from the total curve.
 
 Click empty graph space to create a band. The click position picks its initial shape. You can change it in the band menu above the graph. Dragging across a boundary keeps the chosen shape.
 
@@ -97,6 +135,10 @@ Gate starts bypassed, just after the two filters. Drag its tile anywhere between
 - Mono and stereo, 32-bit and 64-bit sample buffers are supported. The host saves routing and effect parameters. The editor is resizable in hosts supporting VST3 resizing.
 
 ## Updating
+
+Version 0.6.4 opens with both EQs visible. Projects from 0.5.0 and earlier retain their settings and open in Graphic mode. Save a separate project copy if you may need to roll back. Version 0.5.0 cannot read states saved by 0.6.x.
+
+The 0.6.0–0.6.3 preview builds use the same preset format. Previously bypassed Console bands load at 0 dB. Check sessions that automated those individual switches, as the old band bypass automation is ignored.
 
 Version 0.5.0 preserves the saved dB value of Drive emphasis from 0.4.0 and the existing bell and shelf shape values. Check any DAW automation of emphasis gain. Normalized envelopes now cover ±24 dB, so a point that previously gave +9 dB can give +12 dB. Save a copy of your session before updating, as earlier versions cannot load the new state format.
 

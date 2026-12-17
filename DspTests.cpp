@@ -158,8 +158,88 @@ void testPassBands()
         }
     }
 }
+void testAnalogue()
+{
+    check(!defaults[eqModeA] && !defaults[eqModeB],"both modes default to Graph");
+    for (int id=eqModeA;id<parameterCount;++id) {
+        const auto& s=specs[id];
+        if (!s.steps()) for (int i=0;i<=100;++i) {
+            double v=i*.01;
+            check(std::abs(s.norm(s.plain(v))-v)<1.e-9,"console scale round-trip");
+        }
+    }
+    for (double rate:{32000.,44100.,48000.,88200.,96000.,192000.}) {
+        Engine engine;
+        engine.prepare(rate);
+        auto v=defaults;
+        v[clipOn]=0;
+        v[eqModeA]=v[eqModeB]=1;
+        v[band(0,0)]=v[band(1,5)]=1;
+        v[band(0,0,db)]=1; v[band(1,5,db)]=0;
+        engine.reset(v);
+        for(int i=0;i<500;++i) {
+            auto y=engine.process({.3,-.8},2);
+            check(y==(i<latency?Pair{}:Pair{.3,-.8}),"neutral Analogue ignores Graph settings");
+        }
+        for (int n=0;n<4;++n) {
+            const int base=consoleBand(0,n);
+            for (double f:{0.,.1,.5,.8,1.}) for (double g:{0.,.3,.49999,.5,.50001,.8,1.})
+            for(double type:{0.,.5,1.}) {
+                v[base+consoleHz]=f;
+                v[base+consoleGain]=g;
+                v[base+consoleShape]=type;
+                for (auto section:consoleEq::sections(v,base,n,rate)) {
+                    check(1+section.a2>std::abs(section.a1) && std::abs(section.a2)<1,"console stability");
+                    for (double hz:{20.,500.,6000.,16000.}) {
+                        double dbs=responseDb(section,rate,hz);
+                        check(std::isfinite(dbs) && std::abs(dbs)<24,"console response bounded");
+                    }
+                }
+            }
+            v[base+consoleGain]=.5;
+        }
+        // Independent switches must remove old filter history and crossfade
+        // without leaking audio between channels or leaving stale sections.
+        v[band(0,0)]=v[band(1,5)]=0;
+        // Flush the previous stereo test's delayed right channel before
+        // feeding only the left input. Keep the engine live across switches.
+        for (int i=0;i<latency;++i) engine.process({},2);
+        for(int step=0;step<12;++step) {
+            v[eqModeA]=step%2; v[eqModeB]=(step/2)%2;
+            v[consoleBand(0,1)+consoleGain]=.8;
+            v[consoleBand(1,3)+consoleGain]=.2;
+            engine.set(v);
+            for (int i=0;i<rate*.022;++i) {
+                auto y=engine.process({.1*std::sin(2*pi*i*600/rate),0},2);
+                check(std::isfinite(y[0]) && std::abs(y[0])<2 && y[1]==0,"live console switch");
+            }
+        }
+    }
+    // Calibration checks at representative panel positions on the Black EQ.
+    struct Point {int n;double shape,hz,target;};
+    for (auto test:{Point{0,0,200,6.22},Point{0,1,168,10.82},Point{1,.5,595,6.99},
+                    Point{2,.5,2725,8.9},Point{3,0,8000,6.3},Point{3,1,8000,9.05}}) {
+        auto v=defaults;
+        int id=consoleBand(1,test.n);
+        v[eqModeB]=1;
+        v[clipOn]=0;
+        v[id+consoleGain]=.8;
+        v[id+consoleShape]=test.shape;
+        Engine engine;
+        engine.prepare(48000); engine.reset(v);
+        double energy=0;
+        for (int i=0;i<60000;++i) {
+            auto y=engine.process({.05*std::sin(2*pi*i*test.hz/48000),0},1);
+            if (i>=12000) energy+=y[0]*y[0];
+        }
+        auto dbs=level(std::sqrt(energy/24000)/.05);
+        std::printf("Console band %d Hz %.0f response %.3f dB\n",test.n,test.hz,dbs);
+        check(std::abs(dbs-test.target)<.45,"analogue calibration");
+    }
+}
 int main()
 {
+    testAnalogue();
     testPassBands();
     testEmphasis();
     // Choose an FFT bin close to 1 kHz. Opposite polarities must not cancel.

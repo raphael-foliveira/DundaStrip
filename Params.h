@@ -59,10 +59,17 @@ enum Param {
     threshold, ratio, attack, release, knee, clipOn, shape, ceiling, output,
     legacyLinks, bands=legacyLinks+6, compMakeup=bands+60, liveOS, renderOS,
     polarity, gateOn, gateSlot, gateThreshold, gateAttack, gateRelease, gateHP, gateLP,
-    gateHold, emphasisGain, emphasisHz, emphasisOn, bandSlopes, parameterCount=bandSlopes+12
+    gateHold, emphasisGain, emphasisHz, emphasisOn, bandSlopes,
+    eqModeA=bandSlopes+12, eqModeB, consoleBands, parameterCount=consoleBands+32
 };
+enum ConsoleField { legacyConsoleOn, consoleGain, consoleHz, consoleShape };
+constexpr int consoleBand(int side,int n) { return consoleBands+(side*4+n)*4; }
+constexpr bool outerBand(int n) { return n==0 || n==3; }
 constexpr int powerId(int module) { return module==Gate ? gateOn : hpOn+module; }
-constexpr bool retired(unsigned id) { return id>=legacyLinks && id<bands; }
+constexpr bool retired(unsigned id) {
+    return (id>=legacyLinks && id<bands) ||
+           (id>=consoleBands && id<parameterCount && (id-consoleBands)%4==legacyConsoleOn);
+}
 enum Field { enabled, kind, hz, db, q };
 // Preserve the original normalized shape values (0, 0.5, 1) in host automation.
 enum BandShape { Bell, HighPass, LowShelf, LowPass, HighShelf };
@@ -87,8 +94,17 @@ struct Spec {
     std::vector<std::string> options;
     bool hasInfinity=false;
     bool quadratic=false;
+    // Calibrated frequency graduations at 5% intervals, or the reversed
+    // mid-band Q control with its change in taper at Q 2.
+    const double* marks=nullptr;
+    bool consoleQ=false;
     int steps() const { return options.empty() ? 0 : int(options.size())-1; }
     double plain(double v) const {
+        if (marks) {
+            int i=std::clamp(int(20*v),0,19);
+            return marks[i]*std::pow(marks[i+1]/marks[i],20*v-i);
+        }
+        if (consoleQ) return v<.25?3-4*v:2.5-2*v;
         if (hasInfinity) {
             if (v<=ratioPivot) return std::pow(20.,v);
             if (v>=1) return ratioEndpoint;
@@ -101,6 +117,12 @@ struct Spec {
     }
     double norm(double value) const {
         value = std::clamp(value,low,high);
+        if (marks) {
+            int i=0;
+            while (i<19 && marks[i+1]<value) ++i;
+            return (i+std::log(value/marks[i])/std::log(marks[i+1]/marks[i]))/20;
+        }
+        if (consoleQ) return value>2?(3-value)/4:(2.5-value)/2;
         if (quadratic) return std::sqrt((value-low)/(high-low));
         if (hasInfinity) {
             if (value<=pivotRatio) return std::log(value)/std::log(20.);
@@ -178,6 +200,29 @@ inline const auto specs = [] {
             s[id+hz]={prefix+"frequency","Hz",20,20000,freqs[n],true};
             s[id+db]={prefix+"gain","dB",-24,24,0};
             s[id+q]={prefix+"Q","",0.25,12,1,true};
+        }
+    }
+    static constexpr double marks[4][21]={
+        {30,35,40.8,47.5,57.4,70.7,87.1,107,132,162.5,200,226,255,288,309,324,339,359,387,417,450},
+        {200,226,255,288,365,490,658,818,875,935,1000,1100,1300,1400,1600,1700,1900,2000,2200,2300,2500},
+        {600,654,713,777,907,1100,1300,1600,2000,2400,3000,3400,3800,4300,4800,5200,5700,6100,6400,6700,7000},
+        {1500,1600,1800,1900,2400,3200,4200,5200,6000,6900,8000,8600,9100,9800,10700,11800,13100,14200,14800,15400,16000}
+    };
+    for (int side:{0,1}) {
+        choice(eqModeA+side,side?"EQ B mode":"EQ A mode",{"Graphic","Console"});
+        for (int n=0;n<4;++n) {
+            const char* names[]={"LF","LMF","HMF","HF"};
+            auto prefix=std::string(side?"B Console ":"A Console ")+names[n]+" ";
+            int id=consoleBand(side,n);
+            toggle(id,prefix+"legacy enable",true);
+            s[id+consoleGain]={prefix+"gain","dB",-15,15,0};
+            s[id+consoleHz]={prefix+"frequency","Hz",marks[n][0],marks[n][20],marks[n][10]};
+            s[id+consoleHz].marks=marks[n];
+            if (outerBand(n)) toggle(id+consoleShape,prefix+"Bell");
+            else {
+                s[id+consoleShape]={prefix+"Q","",.5,3,1.5};
+                s[id+consoleShape].consoleQ=true;
+            }
         }
     }
     return s;
