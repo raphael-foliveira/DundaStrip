@@ -60,15 +60,22 @@ enum Param {
     legacyLinks, bands=legacyLinks+6, compMakeup=bands+60, liveOS, renderOS,
     polarity, gateOn, gateSlot, gateThreshold, gateAttack, gateRelease, gateHP, gateLP,
     gateHold, emphasisGain, emphasisHz, emphasisOn, bandSlopes,
-    eqModeA=bandSlopes+12, eqModeB, consoleBands, parameterCount=consoleBands+32
+    eqModeA=bandSlopes+12, eqModeB, consoleBands,
+    compMode=consoleBands+32, fetInput, fetRatio, fetAttack, fetRelease, fetMix, fetOutput,
+    parameterCount
 };
+// The four old automation positions (0, 1/3, 2/3, 1) still round to
+// Line, Tube, Soft and Hard respectively on the six-position scale.
+enum DriveStyle { Line, Tape, Tube, SoftDrive, ColorTube, HardDrive };
+
 enum ConsoleField { legacyConsoleOn, consoleGain, consoleHz, consoleShape };
 constexpr int consoleBand(int side,int n) { return consoleBands+(side*4+n)*4; }
 constexpr bool outerBand(int n) { return n==0 || n==3; }
 constexpr int powerId(int module) { return module==Gate ? gateOn : hpOn+module; }
+constexpr bool isConsoleParam(unsigned id) { return id>=consoleBands && id<compMode; }
 constexpr bool retired(unsigned id) {
     return (id>=legacyLinks && id<bands) ||
-           (id>=consoleBands && id<parameterCount && (id-consoleBands)%4==legacyConsoleOn);
+           (isConsoleParam(id) && (id-consoleBands)%4==legacyConsoleOn);
 }
 enum Field { enabled, kind, hz, db, q };
 // Preserve the original normalized shape values (0, 0.5, 1) in host automation.
@@ -168,7 +175,7 @@ inline const auto specs = [] {
     s[lpHz]={"Low-pass","Hz",300,22000,22000,true};
     choice(hpSlope,"HP slope",{"6","12","18","24"},1);
     choice(lpSlope,"LP slope",{"6","12","18","24"},1);
-    choice(character,"Drive character",{"Line","Tube","Soft","Hard"});
+    choice(character,"Drive character",{"Line","Tape","Tube","Soft","Color Tube","Hard"});
     s[amount]={"Drive","dB",0,36,9};
     s[mix]={"Drive mix","%",0,100,100};
     s[makeup]={"Drive trim","dB",-18,18,0};
@@ -181,6 +188,13 @@ inline const auto specs = [] {
     s[release]={"Release","ms",5,2000,120,true};
     s[knee]={"Knee","dB",0,24,6};
     s[compMakeup]={"Compressor makeup","dB",-12,24,0};
+    choice(compMode,"Compressor mode",{"Clean","FET"});
+    s[fetInput]={"FET input","dB",-24,24,0};
+    choice(fetRatio,"FET ratio",{"4:1","8:1","12:1","20:1","All"});
+    s[fetAttack]={"FET attack","us",20,4000,1500,true};
+    s[fetRelease]={"FET release","ms",50,1100,180,true};
+    s[fetMix]={"FET mix","%",0,100,100};
+    s[fetOutput]={"FET output","dB",-24,24,0};
     choice(liveOS,"Live oversampling",{"Off","2x","4x","8x"});
     choice(renderOS,"Render oversampling",{"Off","2x","4x","8x"},2);
     toggle(clipOn,"Clip enabled",true);

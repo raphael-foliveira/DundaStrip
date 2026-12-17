@@ -60,7 +60,7 @@ int wmain(int argc,wchar_t** argv)
         auto stream=owned(new MemoryStream);
         stream->write(&version,sizeof(version),nullptr);
         const int count=version==1?int(compMakeup):version==2?int(liveOS):version<5?int(polarity):
-                        version==5?int(gateHold):version==6?int(emphasisGain):version==7?int(bandSlopes):version==8?int(eqModeA):int(parameterCount);
+                        version==5?int(gateHold):version==6?int(emphasisGain):version==7?int(bandSlopes):version==8?int(eqModeA):version==9?int(compMode):int(parameterCount);
         stream->write(values.data(),sizeof(double)*count,nullptr);
         stream->seek(0,IBStream::kIBSeekSet,nullptr);
         return stream;
@@ -117,7 +117,7 @@ int wmain(int argc,wchar_t** argv)
                 val(bandSlopes)==1./3,"v7 emphasis and slope migration");
     }
     legacy=defaults;
-    for (int base=consoleBands;base<parameterCount;base+=4) {
+    for (int base=consoleBands;base<compMode;base+=4) {
         ParameterInfo param{};
         require(ctl->getParameterInfo(base,param)==kResultOk && (param.flags&ParameterInfo::kIsHidden) &&
                 !(param.flags&ParameterInfo::kCanAutomate),"legacy console band switches hidden");
@@ -127,10 +127,26 @@ int wmain(int argc,wchar_t** argv)
         legacy[base+consoleShape]=1;
     }
     require(ctl->setComponentState(state(9,legacy))==kResultOk,"v9 legacy console switches");
-    for (int base=consoleBands;base<parameterCount;base+=4)
+    for (int id=compMode;id<parameterCount;++id) {
+        ParameterInfo info{};
+        require(val(id)==defaults[id] && ctl->getParameterInfo(id,info)==kResultOk &&
+                info.id==id && (info.flags&ParameterInfo::kCanAutomate),"new compressor parameters");
+    }
+    for (int base=consoleBands;base<compMode;base+=4)
         require(val(base)==1 && val(base+consoleGain)==.5 && val(base+consoleHz)==.3 &&
                 val(base+consoleShape)==1,"bypassed console bands recall flat");
     require(ctl->setComponentState(state(8,defaults))==kResultOk && !val(eqModeA) && !val(eqModeB),"v8 loads in Graphic mode");
+    for(int old=0;old<4;++old) {
+        const int styles[]={Line,Tube,SoftDrive,HardDrive};
+        auto prev=defaults;
+        prev[character]=old/3.;
+        prev[amount]=.68;
+        require(ctl->setComponentState(state(10,prev))==kResultOk &&
+                plain(character,val(character))==styles[old] && val(amount)==.68,"old drive state");
+        require(ctl->setParamNormalized(character,old/3.)==kResultOk &&
+                plain(character,val(character))==styles[old],"old drive automation");
+    }
+    require(ctl->setComponentState(state(11,defaults))==kResultOk,"new defaults");
     String128 label{};
     double normalized=0;
     require(ctl->getParamStringByValue(ratio,1,label)==kResultOk &&
@@ -559,6 +575,34 @@ int wmain(int argc,wchar_t** argv)
     require(val(emphasisGain)>.5 && val(emphasisHz)<defaults[emphasisHz],"compact emphasis fields");
     drag(884,566,884,548);
     require(val(compMakeup)>defaults[compMakeup],"makeup knob");
+    const double cleanMakeup=val(compMakeup), cleanRatio=val(ratio);
+    click(888,497);
+    require(val(compMode)==1 && val(compOn)==1,"switch to FET");
+    for (int i=1;i<=5;++i) {
+        wheel(671,564,1);
+        require(val(fetRatio)==std::min(i,4)*.25,"FET ratio wheel");
+    }
+    wheel(671,564,-1);
+    require(val(fetRatio)==.75,"FET ratio wheel down from All");
+    drag(671,564,671,564,MK_CONTROL);
+    require(val(fetRatio)==0,"reset to 4:1");
+    SendMessageW(child,WM_LBUTTONDOWN,0,MAKELPARAM(671,564));
+    for (int px=1;px<=112;++px) {
+        SendMessageW(child,WM_MOUSEMOVE,MK_LBUTTON,MAKELPARAM(671,564-px));
+        require(val(fetRatio)==.25*std::round(px/28.),"slow FET ratio drag");
+    }
+    SendMessageW(child,WM_LBUTTONUP,0,MAKELPARAM(671,452));
+    drag(616,564,616,538);
+    drag(726,564,726,591);
+    drag(781,564,781,574);
+    drag(836,564,836,602);
+    drag(891,564,891,578);
+    require(val(fetInput)>.5 && val(fetAttack)<defaults[fetAttack] && val(fetRelease)<defaults[fetRelease] &&
+            val(fetMix)<1 && val(fetOutput)<.5,"FET dials");
+    double fetDrive=val(fetInput);
+    click(835,497);
+    require(val(compMode)==0 && val(compMakeup)==cleanMakeup && val(ratio)==cleanRatio &&
+            val(fetInput)==fetDrive && val(fetRatio)==1,"compressors retain independent values");
     require(ctl->getParamNormalized(hpOn)==1 && ctl->getParamNormalized(driveOn)==1 &&
             ctl->getParamNormalized(compOn)==1,"toggles");
     click(211,175); click(439,175);
@@ -584,12 +628,17 @@ int wmain(int argc,wchar_t** argv)
     patch[eqModeB]=1;
     patch[consoleBand(1,1)+consoleGain]=.35;
     patch[consoleBand(1,3)+consoleShape]=1;
-    require(component->setState(state(9,patch))==kResultOk,"processor state");
+    patch[compMode]=1;
+    require(component->setState(state(11,patch))==kResultOk,"processor state");
     auto saved=owned(new MemoryStream);
     require(component->getState(saved)==kResultOk,"save preset");
     saved->seek(0,IBStream::kIBSeekSet,nullptr);
     require(ctl->setComponentState(saved)==kResultOk,"round trip");
     for (int i=0;i<parameterCount;++i) require(patch[i]==val(i),"state mismatch");
+    render();
+    click(835,497);
+    patch[compMode]=0;
+    require(component->setState(state(11,patch))==kResultOk,"restore Clean");
     ProcessSetup setup{kRealtime,kSample32,512,48000};
     require(audio->setupProcessing(setup)==kResultOk && component->setActive(true)==kResultOk,"audio setup");
     audio->setProcessing(true);
@@ -632,12 +681,30 @@ int wmain(int argc,wchar_t** argv)
     click(812,175);
     click(905,175);
     render(argc>17?argv[17]:nullptr);
+    click(895,629);
+    require(val(compMode)==1 && val(fetRatio)==1,"FET recall in tall layout");
+    patch[compMode]=1;
+    require(component->setState(state(11,patch))==kResultOk,"FET audio preview");
+    run(40);
+    render(argc>19?argv[19]:nullptr);
+    for(int style:{Tape,ColorTube}){
+        patch[character]=specs[character].norm(style);
+        require(component->setState(state(11,patch))==kResultOk,"new drive audio state");
+        require(ctl->setComponentState(state(11,patch))==kResultOk && val(amount)==patch[amount] &&
+                val(character)==patch[character],"drive state with shared gain");
+        run(48);
+        int pic=style==Tape?20:21;
+        render(argc>pic?argv[pic]:nullptr);
+    }
     view->setFrame(nullptr);
     audio->setProcessing(false);
     component->setActive(false);
     ViewRect box(0,0,880,420);
     require(view->checkSizeConstraint(&box)==kResultTrue && view->onSize(&box)==kResultOk,"resize");
     render(argc>7?argv[7]:nullptr);
+    ViewRect minimum(0,0,810,500);
+    require(view->checkSizeConstraint(&minimum)==kResultTrue && view->onSize(&minimum)==kResultOk,"minimum width");
+    render(argc>22?argv[22]:nullptr);
     require(view->removed()==kResultOk,"detach");
     view->release();
     pc->disconnect(cc);

@@ -28,7 +28,7 @@ static bool readState(IBStream* state, Values& values)
         return false;
     IBStreamer stream(state, kLittleEndian);
     int32 version = 0;
-    if (!stream.readInt32(version) || (version<1 || version>9))
+    if (!stream.readInt32(version) || (version<1 || version>11))
         return false;
     values=defaults;
     // Older presets used fixed 2x on both nonlinear stages.
@@ -36,7 +36,7 @@ static bool readState(IBStream* state, Values& values)
     const int count=version==1?int(compMakeup):version==2?int(liveOS):
                     version<5?int(polarity):version==5?int(gateHold):
                     version==6?int(emphasisGain):version==7?int(bandSlopes):
-                    version==8?int(eqModeA):int(parameterCount);
+                    version==8?int(eqModeA):version==9?int(compMode):int(parameterCount);
     for (int i=0;i<count;++i) {
         double value;
         if (!stream.readDouble(value) || !std::isfinite(value))
@@ -62,7 +62,7 @@ static bool readState(IBStream* state, Values& values)
     }
     // Keep the v9 parameter layout. A previously bypassed band recalled
     // flat must stay flat, even if it had a nonzero gain behind its switch.
-    for (int base=consoleBands;base<parameterCount;base+=4) {
+    for (int base=consoleBands;base<compMode;base+=4) {
         if (values[base]<.5) values[base+consoleGain]=defaults[base+consoleGain];
         values[base]=1;
     }
@@ -180,7 +180,7 @@ public:
             return kInvalidArgument;
         IBStreamer stream(state, kLittleEndian);
         const auto values = snapshot();
-        return stream.writeInt32(9) && stream.writeDoubleArray(values.data(), parameterCount)
+        return stream.writeInt32(11) && stream.writeDoubleArray(values.data(), parameterCount)
             ? kResultOk : kResultFalse;
     }
 
@@ -470,8 +470,8 @@ tresult PLUGIN_API Controller::setParamNormalized(ParamID id,ParamValue value)
 
 BEGIN_FACTORY_DEF("DundasDSP", "", "")
 DEF_CLASS2(INLINE_UID_FROM_FUID(dundastrip::processorId), PClassInfo::kManyInstances, kVstAudioEffectClass,
-           "DundaStrip", Vst::kDistributable, "Fx|Channel Strip", "0.6.4", kVstVersionString,
+           "DundaStrip", Vst::kDistributable, "Fx|Channel Strip", "0.7.3", kVstVersionString,
            dundastrip::Processor::create)
 DEF_CLASS2(INLINE_UID_FROM_FUID(dundastrip::controllerId), PClassInfo::kManyInstances, kVstComponentControllerClass,
-           "DundaStrip Controller", 0, "", "0.6.4", kVstVersionString, dundastrip::Controller::create)
+           "DundaStrip Controller", 0, "", "0.7.3", kVstVersionString, dundastrip::Controller::create)
 END_FACTORY

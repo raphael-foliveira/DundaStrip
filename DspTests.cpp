@@ -36,25 +36,28 @@ void testEmphasis()
         }
     }
     // Directly bracket the shaper with two independent, opposite shelves.
-    // At native rate this must match the optimized residual implementation.
+    // Before matching or Mix, this must equal the optimized wet signal.
     e.prepare(48000);
     v[liveOS]=0;
-    for (int mode=0;mode<4;++mode) for (double dbs:{-24.,-12.,9.,24.}) {
-        v[character]=mode/3.;
+    Fir fir; fir.prepare();
+    Peaks peaks;
+    for (int mode=0;mode<=specs[character].steps();++mode) for (double dbs:{-24.,-12.,9.,24.}) {
+        v[character]=specs[character].norm(mode);
         v[emphasisGain]=specs[emphasisGain].norm(dbs);
         auto flat=v;
         flat[emphasisOn]=0;
-        Engine ref;
-        ref.prepare(48000);
-        e.reset(v); ref.reset(flat);
+        Shaper drive,ref;
+        Settings p,neutral;
+        p.update(v,48000);
+        neutral.update(flat,48000);
         auto a=shelfSection(48000,3500,dbs,std::sqrt(.5),false);
         auto b=shelfSection(48000,3500,-dbs,std::sqrt(.5),false);
         FilterState before{},after{};
         double difference=0;
         for (int i=0;i<3000;++i) {
             double x=.47*std::sin(.8*i)+.21*std::cos(.05*i);
-            double wet=e.process({x,0},2)[0];
-            double target=after.process(ref.process({before.process(x,a),0},2)[0],b);
+            double wet=drive.process(x,p,fir,false,peaks);
+            double target=after.process(ref.process(before.process(x,a),neutral,fir,false,peaks),b);
             check(std::abs(wet-target)<1.e-9,"matches explicit pre/post shelves");
             difference=std::max(difference,std::abs(wet-x));
         }
@@ -161,7 +164,7 @@ void testPassBands()
 void testAnalogue()
 {
     check(!defaults[eqModeA] && !defaults[eqModeB],"both modes default to Graph");
-    for (int id=eqModeA;id<parameterCount;++id) {
+    for (int id=eqModeA;id<compMode;++id) {
         const auto& s=specs[id];
         if (!s.steps()) for (int i=0;i<=100;++i) {
             double v=i*.01;
@@ -237,8 +240,257 @@ void testAnalogue()
         check(std::abs(dbs-test.target)<.45,"analogue calibration");
     }
 }
+void testDriveModels()
+{
+    auto v=defaults;
+    v[driveOn]=1; v[clipOn]=0;
+    Fir fir; fir.prepare();
+    Peaks peaks;
+    for(int style:{Tape,ColorTube}){
+        v[character]=specs[character].norm(style);
+        v[amount]=style==Tape?.436:.6329;
+        Engine e;
+        Settings p; p.update(v,48000);
+        Shaper drive;
+        // Project the steady output onto the first three harmonics. Phase
+        // is free because the tube filters and the fixed delay rotate it.
+        double re[3]{},im[3]{};
+        for(int i=0;i<48000;++i){
+            double angle=2*pi*i/48;
+            double y=drive.process(gain(-12)*std::sin(angle),p,fir,false,peaks);
+            if(i>=24000) for(int k=1;k<=3;++k){
+                re[k-1]+=y*std::cos(k*angle);
+                im[k-1]+=y*std::sin(k*angle);
+            }
+        }
+        double f=std::hypot(re[0],im[0]);
+        double fundamental=level(f/12000)+12,h2=std::hypot(re[1],im[1])/f,h3=std::hypot(re[2],im[2])/f;
+        std::printf("Drive %d fundamental %+.3f dB, H2 %.3f%% H3 %.3f%%\n",style,fundamental,100*h2,100*h3);
+        if(style==Tape)
+            check(std::abs(fundamental-.37)<.06 && h2<1e-6 && std::abs(h3-.0372)<.001,"Tape calibration");
+        else
+            check(std::abs(fundamental-1.72)<.1 && std::abs(h2-.059)<.003 && std::abs(h3-.069)<.003,"Color Tube calibration");
+        for(double sr:{32000.,44100.,48000.,96000.,192000.}) for(int os=0;os<=3;++os){
+            e.prepare(sr);
+            auto p=v;
+            p[liveOS]=os/3.;
+            p[amount]=1;
+            p[emphasisGain]=1;
+            e.reset(p);
+            for(int i=0;i<3000;++i){
+                auto y=e.process({1.2*std::sin(.07*i)+.4*std::cos(.73*i),0},2);
+                check(std::isfinite(y[0]) && std::abs(y[0])<10 && !y[1],"drive stability and channel isolation");
+            }
+            check(e.peaks.saturation>.2 && e.peaks.saturation<=1,"drive LED");
+            p[mix]=0;
+            e.reset(p);
+            for(int i=0;i<100;++i)
+                check(e.process({i==0?.5:0.,0},1)[0]==(i==latency?.5:0.),"drive dry alignment");
+            check(!e.peaks.saturation,"dry drive indicator");
+        }
+    }
+}
+
+void testDriveMatching()
+{
+    auto v=defaults;
+    v[driveOn]=1; v[clipOn]=0;
+    DriveMatchSettings weighting;
+    weighting.update(48000,Line,0,false,0,0);
+    for(double amplitude:{.025,.25}) for(double driveDb:{18.,36.}) {
+        Engine e;
+        e.prepare(48000);
+        v[amount]=specs[amount].norm(driveDb);
+        double linePower=0;
+        for(int mode=0;mode<=specs[character].steps();++mode) {
+            v[character]=specs[character].norm(mode);
+            if(mode==Line) e.reset(v);
+            else e.set(v);
+            DriveMatch::Detector meter[2]{};
+            double power=0,early=0;
+            for(int i=0;i<24000;++i) {
+                const double x=amplitude*std::sin(2*pi*i/48);
+                auto y=e.process({x,-.4*x},2);
+                double energy=meter[0].energy(y[0],weighting)+meter[1].energy(y[1],weighting);
+                if(i<4800) early+=energy;
+                if(i>=19200) power+=energy;
+            }
+            if(mode==Line) linePower=power;
+            check(std::abs(10*std::log10(early/linePower))<.7,"Drive switch first 100 ms");
+            check(std::abs(10*std::log10(power/linePower))<.12,"Drive steady level follows Line");
+        }
+    }
+    // Verify one shared wet gain and the order of matching, Mix and Trim.
+    v[character]=specs[character].norm(ColorTube);
+    v[mix]=.5; v[makeup]=specs[makeup].norm(3);
+    Settings s; s.update(v,48000);
+    Shaper raw[2];
+    Fir fir; fir.prepare();
+    Peaks peaks;
+    Engine e; e.prepare(48000); e.reset(v);
+    for(int i=0;i<12000;++i) {
+        Pair x{.3*std::sin(.15*i),.03*std::cos(.07*i)};
+        auto y=e.process(x,2);
+        if(i<latency/2) continue;
+        Pair wet{},matched{};
+        for(int c=0;c<2;++c) {
+            int t=i-latency/2;
+            wet[c]=raw[c].process(c==0?.3*std::sin(.15*t):.03*std::cos(.07*t),s,fir,false,peaks);
+            matched[c]=2*y[c]/gain(3)-raw[c].history.back();
+        }
+        check(std::abs(wet[0]*matched[1]-wet[1]*matched[0])<1.e-12,"stereo-linked wet gain before Mix and Trim");
+    }
+    std::puts("Drive level matching, live switching, stereo Mix and Trim passed");
+}
+
+void testDriveDecay()
+{
+    // A full-hit average can hide a louder attack and a quieter tail.
+    // Compare each region of a repeated, decaying noise burst separately.
+    auto v=defaults;
+    v[driveOn]=1; v[clipOn]=0;
+    for(int sr:{48000,96000}) for(int os:{0,2}) for(double dbs:{18.,27.,36.}) {
+        v[amount]=specs[amount].norm(dbs);
+        v[liveOS]=os/3.;
+        DriveMatchSettings weighting;
+        // Use the same audible bandwidth for the reference and both modes.
+        weighting.update(sr,Tape,dbs,false,0,0);
+        double reference[3]{};
+        int period=sr/2;
+        for(int mode:{Line,Tape,ColorTube}) {
+            v[character]=specs[character].norm(mode);
+            Engine e;
+            e.prepare(sr); e.reset(v);
+            DriveMatch::Detector meter;
+            double sum[3]{};
+            unsigned seed=17;
+            for(int i=0;i<period+sr/5+latency;++i) {
+                if(i==period) seed=17;
+                seed=1664525u*seed+1013904223u;
+                double t=double(i%period)/sr;
+                double n=seed/2147483648.-1;
+                double x=.24*(n*(std::exp(-16*t)+2*std::exp(-330*t))+
+                              std::sin(2*pi*187*t)*std::exp(-23*t));
+                double y=e.process({t<.32?x:0.,0},1)[0];
+                double energy=meter.energy(y,weighting);
+                int k=i-period-latency;
+                if(k>=0) sum[k<sr/200?0:k<sr/10?1:2]+=energy;
+            }
+            for(int j=0;j<3;++j) {
+                if(mode==Line) reference[j]=sum[j];
+                double error=10*std::log10(sum[j]/reference[j]);
+                check(std::abs(error)<(j==0?2.:1.),"Drive hit, body and decay follow Line");
+            }
+        }
+    }
+    std::puts("Tape and Color Tube attack, body and decay passed");
+}
+
+void testCompressors()
+{
+    check(!defaults[compMode] && !defaults[compOn],"Clean selected and bypassed");
+    auto v=defaults;
+    v[compOn]=1; v[clipOn]=0;
+    v[ratio]=specs[ratio].norm(4);
+    v[attack]=specs[attack].norm(10);
+    v[release]=specs[release].norm(100);
+    v[knee]=0;
+    // 1 kHz stereo tone stepping from -6 to -40 dBFS at -18 dB threshold.
+    // Integrate a full cycle at each checkpoint, accounting for both shapers.
+    for (int sr:{48000,96000,192000}) {
+        Engine e;
+        e.prepare(sr);
+        e.reset(v);
+        int n=0;
+        auto loss=[&](int ms) {
+            double power=0;
+            for (;n<(ms+1)*(sr/1000)+latency;++n) {
+                double u=gain(n<sr?-6:-40)*std::cos(2*pi*n*1000/sr);
+                auto y=e.process({u,-u},2);
+                check(y[0]==-y[1],"Clean stereo link");
+                if (n>=ms*(sr/1000)+latency) power+=y[0]*y[0];
+            }
+            return (ms<1000?-6.:-40.)-level(std::sqrt(2000*power/sr));
+        };
+        double onset=loss(9), steady=loss(999), recovering=loss(1049);
+        std::printf("Clean %d Hz, onset %.2f, held %.2f, recovery %.2f dB\n",sr,onset,steady,recovering);
+        check(std::abs(onset-5.44)<.5 && std::abs(steady-7.26)<.45 &&
+              std::abs(recovering-2.76)<.5,"Clean response");
+    }
+    v[compMode]=1;
+    for (double sr:{32000.,44100.,48000.,96000.,192000.}) {
+        Settings s;
+        auto measure=[&](int button,double drive,double speed,int count) {
+            auto p=v;
+            p[fetRatio]=button*.25; p[fetAttack]=speed; p[fetInput]=specs[fetInput].norm(drive);
+            s.update(p,sr);
+            Compressor c;
+            Peaks meters;
+            for (int i=0;i<count;++i) {
+                double u=.5*std::cos(2*pi*i*1000/sr);
+                Pair x{u,-u};
+                c.process(x,2,s,meters);
+                check(std::isfinite(x[0]) && x[0]==-x[1],"FET stereo link and stability");
+            }
+            return meters.compression;
+        };
+        double last=100;
+        for (int button=0;button<5;++button) {
+            double gr=measure(button,0,defaults[fetAttack],int(.1*sr));
+            if (button<4) check(gr<last,"ratio buttons shift onset");
+            else check(gr>4 && gr<6,"All response");
+            last=gr;
+            check(measure(button,12,defaults[fetAttack],int(.1*sr))>gr+8,"input drives FET");
+        }
+        check(measure(0,0,0,int(.0005*sr))>measure(0,0,1,int(.0005*sr))+2,"FET attack range");
+    }
+    auto wet=v, dry=v, half=v;
+    dry[fetMix]=0; half[fetMix]=.5;
+    wet[fetOutput]=dry[fetOutput]=half[fetOutput]=.35;
+    Engine a,b,c;
+    for (auto* e:{&a,&b,&c}) e->prepare(48000);
+    a.reset(wet); b.reset(dry); c.reset(half);
+    for (int i=0;i<4096;++i) {
+        Pair x{std::cos(i*.09),0};
+        double u=a.process(x,1)[0], d=b.process(x,1)[0], h=c.process(x,1)[0];
+        check(d==(i<latency?0.:std::cos((i-latency)*.09)),"dry FET at fixed latency");
+        check(std::abs(h-.5*(u+d))<1.e-12,"FET blend after output trim");
+    }
+    check(b.peaks.compression>0 && b.peaks.compression==a.peaks.compression,"FET meter before mix");
+    for (double releaseSetting:{0.,1.}) {
+        Settings s;
+        auto p=v;
+        p[fetRelease]=releaseSetting;
+        s.update(p,48000);
+        Compressor comp;
+        Peaks meters;
+        for (int i=0;i<28800;++i) {
+            Pair x{i<24000?.5:0.,0};
+            comp.process(x,1,s,meters);
+            if (i>=24000) check(!x[0],"FET silence after release");
+        }
+        check(releaseSetting?comp.gr>3:comp.gr<1,"FET recovery timing");
+    }
+    for (int i=0;i<16000;++i) {
+        if (i%384==0) {
+            wet[compMode]=1-wet[compMode];
+            wet[fetRatio]=(i/384%5)*.25;
+            wet[fetInput]=1;
+            wet[fetRelease]=0;
+            wet[fetAttack]=0;
+            a.set(wet);
+        }
+        auto y=a.process({.8*std::sin(i*.2),0},2);
+        check(std::isfinite(y[0]) && y[1]==0,"mode automation and no channel bleed");
+    }
+}
+
 int main()
 {
+    testDriveModels();
+    testDriveMatching();
+    testDriveDecay();
+    testCompressors();
     testAnalogue();
     testPassBands();
     testEmphasis();
@@ -462,15 +714,17 @@ int main()
         check(std::abs(y[0])<=gain(-18) && std::abs(y[1])<=gain(-18),"sample ceiling");
     }
     check(e.peaks.reduction>.9,"clip meter");
-    // A steady low-frequency signal should see the same static clip curves at
-    // both positions, apart from the final stage's sample overshoot guard.
+    // Compare the transfer curves before the Drive level matcher.
     for (int hard=0;hard<2;++hard) {
         v=defaults;
         v[driveOn]=1; v[clipOn]=0;
         v[character]=(2+hard)/3.; v[amount]=.5;
-        e.reset(v);
-        for (int i=0;i<2048;++i) y=e.process({gain(-18),-.75},2);
-        double driveOut=y[0];
+        Shaper stage;
+        Settings settings; settings.update(v,48000);
+        Fir fir; fir.prepare();
+        Peaks peaks;
+        double driveOut=0;
+        for (int i=0;i<2048;++i) driveOut=stage.process(gain(-18),settings,fir,false,peaks);
         v[driveOn]=0; v[clipOn]=1; v[shape]=hard; v[ceiling]=.5;
         e.reset(v);
         for (int i=0;i<2048;++i) y=e.process({gain(-18),-.75},2);
@@ -518,7 +772,7 @@ int main()
         check(encode(route)==i && gateIndex(route)==slot,"route roundtrip");
         std::sort(route.begin(),route.end());
         check(route==decode(0,6),"route permutation");
-        v[routing]=i/719.; v[character]=(i%4)/3.;
+        v[routing]=i/719.; v[character]=specs[character].norm(i%6);
         e.set(v);
         for (int j=0;j<750;++j) {
             y=e.process({std::sin(.05*j),.33*std::cos(.08*j)},2);

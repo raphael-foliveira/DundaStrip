@@ -49,7 +49,8 @@ Str valueText(int id,double norm)
     if (spec.unit=="Hz") return p>=1000?num(p/1000,2)+L" kHz":num(p,0)+L" Hz";
     if (spec.unit=="dB") return (p>0?L"+":L"")+num(p)+L" dB";
     if (id==ratio) return norm>=1. ? L"∞:1" : num(p,p>=100?0:1)+L":1";
-    if (id==mix) return num(p,0)+L"%";
+    if (id==fetAttack) return num(p,0)+L" µs";
+    if (id==mix || id==fetMix) return num(p,0)+L"%";
     if (id==gateHold && p<.05) return L"0 ms";
     if (spec.unit=="ms") return num(p,p>=100?0:p<.1?2:1)+L" ms";
     return L"Q  "+num(p,p<1?3:2);
@@ -290,7 +291,8 @@ private:
                 auto h=hit(pt.x/sx(),pt.y/sy());
                 if (drag.action!=Nothing) return 0;
                 if (h.stage>=0 && typing<0) side=h.stage;
-                if (h.action==Menu && h.id>=bandSlopes && h.id<eqModeA) {
+                if ((h.action==Menu && h.id>=bandSlopes && h.id<eqModeA) ||
+                    (h.action==Dial && h.id==fetRatio)) {
                     int step=GET_WHEEL_DELTA_WPARAM(w)>0?1:-1;
                     edit(h.id,specs[h.id].norm(plain(h.id,v[h.id])+step));
                     return 0;
@@ -326,7 +328,7 @@ private:
                             int base=band(side,selection[side]);
                             int next=id==base+q || !hasQ(v,base)?hz:id==base+hz && !isPass(bandShape(v,base))?db:q;
                             startType(base+next);
-                        } else if (w==VK_TAB && id>=consoleBands) {
+                        } else if (w==VK_TAB && isConsoleParam(id)) {
                             int index=(id-consoleBands)/4;
                             int base=consoleBands+index*4;
                             int firstField=inspect[index/4]?consoleHz:consoleGain;
@@ -449,7 +451,7 @@ private:
     int consoleBase(const Hit& h) const {
         if (h.action==ConsoleNode || h.action==ConsolePick) return consoleBand(side,h.id);
         if (h.action==ConsoleTitle) return h.id;
-        if ((h.action==Dial || h.action==Toggle) && h.id>=consoleBands)
+        if ((h.action==Dial || h.action==Toggle) && isConsoleParam(h.id))
             return h.id-(h.id-consoleBands)%4;
         return -1;
     }
@@ -461,7 +463,9 @@ private:
     void choose(int id) {
         HMENU menu=CreatePopupMenu();
         if (!menu) return;
-        for (int i=0;i<=specs[id].steps();++i) {
+        constexpr int driveOrder[]={Line,Tube,Tape,ColorTube,SoftDrive,HardDrive};
+        for (int index=0;index<=specs[id].steps();++index) {
+            int i=id==character?driveOrder[index]:index;
             Str label=wide(specs[id].options[i]);
             if (id==hpSlope || id==lpSlope) label+=L" dB/oct";
             AppendMenuW(menu,MF_STRING|(plain(id,v[id])==i?MF_CHECKED:0),i+1,label.c_str());
@@ -501,6 +505,10 @@ private:
                 first=second=-1;
                 SetCapture(window);
             }
+            return;
+        }
+        if (h.action==Dial && h.id==fetRatio && (dbl || message==WM_RBUTTONDOWN)) {
+            choose(h.id);
             return;
         }
         if (message==WM_RBUTTONDOWN) {
@@ -587,6 +595,7 @@ private:
                 }
                 drag=h;
                 lastX=anchorX=x; lastY=anchorY=y;
+                if (h.action==Dial && id==fetRatio) ratioPosition=112*v[id];
                 alt=altDown;
                 ctrlDrag=ctrl; axis=0;
                 first=second=-1;
@@ -627,7 +636,7 @@ private:
                     : L"Drag for frequency and gain    ·    Hold Ctrl or scroll for Q    ·    Right-click or Alt-click for 0 dB";
             if (h.action==ConsoleTitle || h.action==ConsolePick)
                 next=L"Right-click or Alt-click to set this band to 0 dB and keep the other settings.";
-            if (h.action==Toggle && h.id>=consoleBands)
+            if (h.action==Toggle && isConsoleParam(h.id))
                 next=L"Bell on selects a bell curve. Bell off selects a shelf. Right-click or Alt-click resets gain only.";
             if (h.action==EqView)
                 next=L"Switch between Curve and Knobs without changing the sound.";
@@ -642,6 +651,18 @@ private:
             }
             if (h.action==Menu && h.id>=bandSlopes && h.id<eqModeA)
                 next=L"Click or scroll to select slope    ·    6 dB/oct has no resonance    ·    Ctrl-click resets to 12 dB/oct";
+            if (h.action==Select && h.id==compMode)
+                next=L"Clean and FET remember separate controls. Use the power button to enable compression.";
+            if (h.action==Dial && h.id==fetRatio)
+                next=L"Drag or scroll to step through ratios    ·    Right-click to choose    ·    All adds color and a faster recovery.";
+            if (h.action==Dial && h.id==fetInput)
+                next=L"Raise Input to drive the FET harder. Use Output to level-match the compressed signal.";
+            if (h.action==Menu && h.id==character)
+                next=L"Wet levels follow Line at the same Drive setting. Use Trim to match bypass.";
+            if (h.action==Dial && h.id==fetMix)
+                next=L"Blend dry and compressed audio. Output trims the wet side before the blend.";
+            if (h.action==Dial && (h.id==fetAttack || h.id==fetRelease))
+                next=L"Turn left for faster timing. Attack is in microseconds, Release in milliseconds.";
             if (h.action==Select && (h.id==eqModeA || h.id==eqModeB))
                 next=L"Switch EQ models for this stage. Graphic and Console keep their own settings.";
             if (h.action==Dial && specs[h.id].consoleQ)
@@ -715,6 +736,12 @@ private:
                 if (console) delta*=ctrlDrag?-1.:48./30.;
                 setValue(second,v[second]+delta);
             }
+        } else if (first==fetRatio && dy) {
+            // Keep sub-step travel across mouse events. Only send full
+            // detents to the host, even on a very slow drag.
+            ratioPosition=std::clamp(ratioPosition+dy,0.,112.);
+            double next=snap(first,ratioPosition/112);
+            if (v[first]!=next) setValue(first,next);
         } else if (first>=0 && dy) setValue(first,v[first]+dy/160);
         lastX=x; lastY=y;
     }
@@ -788,7 +815,7 @@ private:
         };
         peak(inMeter,inY);
         peak(outMeter,outY);
-        meter(a,grScale,grY+extraHeight,compMeter,ice);
+        meter(a,grScale,grY+extraHeight,compMeter,v[compMode]>=.5?lilac:ice);
         auto light=[&](float x,Color led,bool active) {
             float y=497+extraHeight;
             if (active) {
@@ -802,7 +829,7 @@ private:
             const double db=lightDb[i];
             Color led=db>=6?Color(255,83,77):db>=3?Color(255,159,55):
                       db>=1?Color(249,224,91):Color(76,224,129);
-            light(i?1039:558,led,db>0 && v[i?clipOn:driveOn]>=.5 && v[bypass]<.5);
+            light(i?1039:566,led,db>0 && v[i?clipOn:driveOn]>=.5 && v[bypass]<.5);
         }
     }
     void header(Art a) {
@@ -860,6 +887,7 @@ private:
             int m=fixed?0:r[i-1], id=i==8?clipOn:powerId(m);
             bool on=i==0||v[id]>=.5, lift=preview&&i==dest+1;
             Color c=i==0?white:i==8?salmon:tints[m];
+            if (m==Comp && v[compMode]>=.5) c=lilac;
             a.box(x,80,w,51,lift?field:panel,lift?c:edge);
             if (on) a.line(x+10,80,x+w-10,80,c,2);
             if (!fixed) zone(Slot,i-1,x,80,w,51);
@@ -1216,7 +1244,7 @@ private:
             LinearGradientBrush b(PointF(x-radius*.4f,y-radius),PointF(x+radius*.4f,y+radius),hi,lo);
             a.g.FillEllipse(&b,x-radius,y-radius,radius*2,radius*2);
         };
-        const bool black=id>=consoleBands && ((id-consoleBands)/4)%4==0;
+        const bool black=isConsoleParam(id) && ((id-consoleBands)/4)%4==0;
         Color cap=black?Color(45,49,56):shade(tint,.84f);
         a.dot(x,y+2,r*.89f,Color(8,11,15),Color(8,11,15));
         disc(r*.9f,Color(101,110,121),Color(9,12,16));
@@ -1233,7 +1261,10 @@ private:
         RectF ring(x-r,y-r,2*r,2*r);
         a.g.DrawArc(&base,ring,135,270);
         if (std::abs(angle-start)>.1f) a.g.DrawArc(&arc,ring,135+start,angle-start);
-        if (!large) spoke(135,r+1,r+3,dim,1.35f);
+        if (id==fetRatio) {
+            for (int i=0;i<=specs[id].steps();++i)
+                spoke(270.f*i/specs[id].steps(),r+1.5f,r+4.5f,i==specs[id].steps()?salmon:dim,1.5f);
+        } else if (!large) spoke(135,r+1,r+3,dim,1.35f);
     }
     static Color consoleColor(int n) {
         const Color colors[]={Color(217,224,235),Color(71,154,255),Color(50,213,145),Color(248,94,87)};
@@ -1304,15 +1335,15 @@ private:
         a.text(readout(id),x-34,586,68,22,11.5f,tint,true);
         zone(Dial,id,x-27,514,54,94);
     }
-    void modes(Art a,int id,float x,float w,Color c) {
+    void modes(Art a,int id,float x,float w,Color c,float y=612) {
         int count=specs[id].steps()+1;
         float cell=w/count;
         for (int i=0;i<count;++i) {
             bool chosen=plain(id,v[id])==i;
             float u=x+cell*i;
-            a.box(u,612,cell-3,24,chosen?fade(c,30):field,chosen?fade(c,120):field,7);
-            a.text(wide(specs[id].options[i]),u,612,cell-3,24,11.5f,chosen?c:dim,true);
-            zone(Select,id,u,611,cell,26,i);
+            a.box(u,y,cell-3,24,chosen?fade(c,30):field,chosen?fade(c,120):field,7);
+            a.text(wide(specs[id].options[i]),u,y,cell-3,24,11.5f,chosen?c:dim,true);
+            zone(Select,id,u,y-1,cell,26,i);
         }
     }
     void controls(Art a) {
@@ -1358,10 +1389,13 @@ private:
             a.text(value,x+24,612,65,24,11.5f,off?muted:keyTint,true);
             zone(Dial,id,x,611,91,26);
         }
-        group(409,169,L"Drive",driveOn,gold);
-        a.box(485,485,58,24,field,edge,7);
-        a.text(readout(character)+L" ▾",485,485,58,24,11.5f,gold,true);
-        zone(Menu,character,485,483,58,28);
+        group(409,169,L"",-1,gold);
+        a.power(424,497,v[driveOn]>=.5?gold:muted);
+        zone(Toggle,driveOn,410,477,29,36);
+        a.text(L"Drive",434,480,68,33,13.f,white,true,false);
+        a.box(476,485,79,24,field,edge,7);
+        a.text(readout(character)+L" ▾",476,485,79,24,11.5f,gold,true);
+        zone(Menu,character,476,483,79,28);
         knob(a,438,amount,L"Drive",gold);
         knob(a,493,mix,L"Mix",gold);
         knob(a,548,makeup,L"Trim",gold);
@@ -1375,10 +1409,22 @@ private:
             a.text(readout(id),x,612,w,24,10.8f,emph||typing==id?gold:muted,true);
             zone(Dial,id,x,611,w,26);
         }
-        group(586,336,L"Compressor",compOn,ice);
-        const wchar_t* labels[]={L"Thresh",L"Ratio",L"Attack",L"Release",L"Knee"};
-        for (int i=0;i<5;++i) knob(a,616+55*i,threshold+i,labels[i],ice);
-        knob(a,891,compMakeup,L"Makeup",ice);
+        bool fet=v[compMode]>=.5;
+        Color tint=fet?lilac:ice;
+        group(586,336,L"Compressor",compOn,tint);
+        modes(a,compMode,813,104,tint,485);
+        if (fet) {
+            knob(a,616,fetInput,L"Input",tint);
+            knob(a,671,fetRatio,L"Ratio",v[fetRatio]==1?salmon:tint);
+            knob(a,726,fetAttack,L"Attack",tint);
+            knob(a,781,fetRelease,L"Release",tint);
+            knob(a,836,fetMix,L"Mix",tint);
+            knob(a,891,fetOutput,L"Output",tint);
+        } else {
+            const wchar_t* labels[]={L"Thresh",L"Ratio",L"Attack",L"Release",L"Knee"};
+            for (int i=0;i<5;++i) knob(a,616+55*i,threshold+i,labels[i],ice);
+            knob(a,891,compMakeup,L"Makeup",ice);
+        }
         a.text(L"GR",grScale.x-40,grY-10,34,20,11,dim,true,false);
         ruler(a,grScale,grY);
         group(930,129,L"Clip",clipOn,salmon);
@@ -1403,6 +1449,8 @@ private:
             else if (v[bypass]>=.5) tip=L"Bypassed    ·    The original signal is passing through with latency compensation.";
             else if (typing>=0) tip=L"Enter a value, then press Enter to apply or Esc to cancel. Use k for kilohertz.";
             else if (drag.action==Slot) tip=L"Release to place the stage in the highlighted position.";
+            else if (drag.action==Dial && drag.id==fetRatio)
+                tip=L"FET ratio    ·    4:1    /    8:1    /    12:1    /    20:1    /    All    ·    Ctrl-click to reset";
             else if (drag.action==Dial) tip=wide(specs[drag.id].title)+L"    ·    Shift for precision    ·    Ctrl-click to reset    ·    Double-click to type";
             else if (drag.action==ConsoleNode)
                 tip=outerBand(drag.id)?L"Drag within the highlighted range    ·    Shift for precision    ·    Ctrl+Alt-click for Shelf or Bell"
@@ -1417,7 +1465,7 @@ private:
             else if (isPass(bandShape(v,band(side,selection[side]))))
                 tip=L"Drag horizontally for cutoff    ·    Drag vertically or scroll for resonance    ·    Q 0.707 gives a smooth Butterworth roll-off";
             a.text(tip,20,650,922,24,11.7f,dim,false,false);
-            a.text(L"DundaStrip   0.6.4",945,650,116,24,11,muted,true);
+            a.text(L"DundaStrip   0.7.3",945,650,116,24,11,muted,true);
         }
         a.g.Restore(previous);
     }
@@ -1487,6 +1535,7 @@ private:
     int typing=-1,axis=0;
     bool alt=false,ctrlDrag=false;
     float lastX=0,lastY=0,anchorX=0,anchorY=0;
+    double ratioPosition=0;
     Str typed,hint;
 };
 } // namespace

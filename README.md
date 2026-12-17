@@ -18,13 +18,24 @@ Click **Focus** on either side to give that EQ the whole panel. Switch between *
 
 On a drum loop, leave both EQs flat and switch on **Drive**. Choose **Soft** in the Drive header and start with 9 dB of drive. Leave the emphasis frequency at 3.50 kHz and drag the gain beside **Emph** up to +6 dB. Click **Emph** to compare the attack of the snare and cymbals with and without the shelves. Try negative gain to soften the top end going into the shaper.
 
+## Drive modes
+
+One Drive knob sets the amount for all six modes. The value stays put when you change the mode. DundaStrip compares the wet signal to Line at the same Drive and emphasis settings. A smoothed gain adjustment follows the difference in perceived level and applies equally to both channels. It leaves the dry side of Mix untouched. Trim adjusts the blend so you can match the level with bypass.
+
+- **Tape** rounds peaks symmetrically, with a strong third harmonic as the input gets louder. Try +15.7 dB on drums.
+- **Color Tube** uses asymmetric saturation, a low-frequency rolloff, a gentle midrange boost and bass shaping. Try +22.8 dB on bass or keys.
+
+All six modes use the full 0 to +36 dB knob range. Turning up Drive can still lower the output as Line rounds off peaks. Allow a moment for levels to settle when switching modes. Individual hits and peak readings can still differ.
+
+![Color Tube with Graphic and Console EQs](ColorTube.png)
+
 ## Drive emphasis
 
 The two fields at the bottom of Drive set the high shelf frequency (100 Hz to 16 kHz) and gain (±24 dB). Both accept dragging, mouse wheel, Shift for fine adjustments, double-click to type and Ctrl-click to reset. **Emph** toggles both shelves together and retains your values. New instances start at 0 dB and 3.50 kHz.
 
 Positive emphasis pushes bright sounds into saturation earlier. All frequencies share the same shaper, so a strong cymbal hit can also reduce the bass underneath it. For extreme settings, start with Drive low and bring it up while listening to the full mix.
 
-A +6 dB shelf before saturation gets a matching −6 dB shelf afterwards, with the same frequency and a fixed Q of 0.707. The shelves run at the selected internal sample rate for all four modes and travel with Drive. The frequency is capped at 45% of the host sample rate. The inverse shelf acts on the difference the shaper creates, preserving the dry path. This cancels the linear EQ change while leaving the effect of saturation audible. Drive Mix and Trim follow the shelf pair.
+A +6 dB shelf before saturation gets a matching −6 dB shelf afterwards, with the same frequency and a fixed Q of 0.707. The shelves run at the selected internal sample rate for all six modes and travel with Drive. The frequency is capped at 45% of the host sample rate. The inverse shelf acts on the difference the shaper creates, preserving the dry path. This cancels the linear EQ change while leaving the effect of saturation audible. Drive Mix and Trim follow the shelf pair.
 
 Use EQ A and EQ B for broader tone shaping. For example, cut a boxy resonance before Drive and adjust the brightness independently afterwards. Moving either EQ anywhere in the chain leaves the emphasis pair intact.
 
@@ -106,7 +117,7 @@ At 12, 18 or 24 dB/octave, drag the point up or down to adjust resonance (Q 0.25
 
 **Analyzer** shows the stereo spectrum under the EQ curves. **In** reads the signal after input gain. **Out** reads the final output after trim and is selected when the editor opens. **Off** hides the spectrum and stops analysis. The display uses an 8192-sample Hann window and combines left and right power so opposite polarities remain visible. The blue fill spans −96 to 0 dBFS from bottom to top. The numbered vertical axis on the left refers to EQ gain.
 
-The **Drive** and **Clip** lights show the strongest attenuation on either channel and hold peaks for 160 ms. Drive includes Mix and excludes Trim, DC removal and the expanding half-cycle of Tube. Clip measures attenuation before output trim.
+The **Drive** and **Clip** lights show the strongest attenuation on either channel and hold peaks for 160 ms. Drive includes Mix and excludes automatic level matching, Trim, DC removal and the expanding half-cycle of Tube. Clip measures attenuation before output trim.
 
 | Drive and Clip lights | Attenuation |
 | --- | --- |
@@ -125,16 +136,32 @@ Gate starts bypassed, just after the two filters. Drag its tile anywhere between
 - **Attack** sets the time to open 99% and **Release** sets the time to attenuate 60 dB after the hold. The defaults are 1 ms and 120 ms. The gate adds no latency.
 - The two **SC** fields filter only the internal detector at 12 dB/octave. Drag **HP** up to reject rumble or **LP** down to reject cymbal bleed. Double-click to type a frequency in Hz. Ctrl-click each field to switch it off. The endpoints of 20 Hz and 22 kHz represent Off.
 
+## Compressor
+
+Turn on the compressor with its power button, then choose **Clean** or **FET**. Each mode remembers its own settings. Both link the channels in stereo and work without lookahead.
+
+- **Clean** combines a peak detector with a short average of signal power. Isolated hits recover faster than sustained notes. Set Threshold, Ratio, Attack, Release and Knee, then adjust Makeup from −12 to +24 dB. Set Ratio fully clockwise or type `inf` for ∞:1. Transients can still pass through. Use the output clipper for a strict sample ceiling.
+- **FET** uses feedback compression. Drag or scroll the Ratio knob through **4:1**, **8:1**, **12:1**, **20:1** and **All**. Right-click or double-click to pick from the list. Ctrl-click resets to 4:1. Higher ratios also raise the threshold, so turn up Input until you see the desired reduction. **All** lets more of the initial hit through, adds stronger coloration and recovers quickly. Attack spans 20–4000 µs and Release spans 50–1100 ms. Turn left for faster timing.
+- **Parallel compression** works inside FET. Start at 100% Mix, match the wet level with Output, then lower Mix to bring the original signal back. The GR meter tracks gain reduction before output trim and blending.
+
+![FET compressor with the Ratio knob set to All](FET.png)
+
 ## Processing
 
 - **Line** has a symmetric, rounded overload curve. **Tube** uses an asymmetric curve that generates even harmonics, with a DC servo. These are original transfer functions inspired by line and tube stages. Neither models a specific hardware unit.
-- **Soft** and **Hard** use PeakShifter's quadratic knee and hard ceiling. Drive is gain compensated. In either clipping mode, +12 dB Drive corresponds to a −12 dB threshold before Mix and Trim. Mix blends the delayed dry and processed paths. Trim applies to the blend.
-- **Comp** uses a stereo-linked feed-forward peak detector, a variable soft knee and exponential attack and release on gain reduction in dB. The manual **Makeup** knob spans −12 to +24 dB after compression. It starts at 0 dB and follows the compressor when moved or bypassed. GR reports reduction before makeup.
-- For **∞:1**, turn Ratio fully clockwise or double-click and type `inf`. With the knee at zero and makeup at unity, sustained peaks above threshold settle at the threshold. Attack and release still work. There is no lookahead, so fast transients can pass. Use the output clipper if you need a strict sample ceiling.
+- **Soft** and **Hard** use PeakShifter's quadratic knee and hard ceiling. Drive is gain compensated. In either clipping mode, +12 dB Drive corresponds to a −12 dB threshold before level matching, Mix and Trim. Mix blends the delayed dry and processed paths. Trim applies to the blend.
 - The two **Oversampling** menus in the header control both Drive and Clip. Select Off, 2×, 4× or 8× independently for **Live** (default Off) and **Render** (default 4×). Render applies when the VST3 host signals offline processing. Real-time bounces can use Live. Match the settings to hear the same processing in both modes. Total plug-in latency is fixed at 40 samples, about 0.83 ms at 48 kHz, including Off and bypass. Continuous edits are smoothed and changes to routing crossfade.
 - Mono and stereo, 32-bit and 64-bit sample buffers are supported. The host saves routing and effect parameters. The editor is resizable in hosts supporting VST3 resizing.
 
 ## Updating
+
+Version 0.7.3 adds FET compression, retunes Clean and adds Tape and Color Tube. The level matching on these two Drive modes follows the attack and decay of a sound. It responds more slowly to sustained sounds. With oversampling on, all modes now use the same oversampling rate as Line for level comparisons. Peaks can still differ, especially on Color Tube. Check downstream compression and clipping when switching modes.
+
+Projects from 0.6.4 open in Clean with their saved settings. Check the compressor timing and Drive trim by ear. Save a separate copy if you need to roll back. Version 0.6.4 cannot read states saved by 0.7.3.
+
+If you used a 0.7.x preview, recheck Trim on Tape and Color Tube at high Drive. The new level matching can make them quieter than in 0.7.1.
+
+
 
 Version 0.6.4 opens with both EQs visible. Projects from 0.5.0 and earlier retain their settings and open in Graphic mode. Save a separate project copy if you may need to roll back. Version 0.5.0 cannot read states saved by 0.6.x.
 
