@@ -157,6 +157,8 @@ Turn on the compressor with its power button, then choose **Clean** or **FET**. 
 
 ## Updating
 
+Version 0.8.0 adds **DundaStrip Zero Latency** for tracking and reduces CPU use in both entries. Projects from 0.7.3 still load **DundaStrip** with the same settings and 40 samples of latency. To record with zero added plug-in delay, select **DundaStrip Zero Latency** in your DAW. It runs at 1× even during export.
+
 Version 0.7.3 adds FET compression, retunes Clean and adds Tape and Color Tube. The level matching on these two Drive modes follows the attack and decay of a sound. It responds more slowly to sustained sounds. With oversampling on, all modes now use the same oversampling rate as Line for level comparisons. Peaks can still differ, especially on Color Tube. Check downstream compression and clipping when switching modes.
 
 Projects from 0.6.4 open in Clean with their saved settings. Check the compressor timing and Drive trim by ear. Save a separate copy if you need to roll back. Version 0.6.4 cannot read states saved by 0.7.3.

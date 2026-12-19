@@ -492,13 +492,13 @@ tresult PLUGIN_API Controller::setParamNormalized(ParamID id,ParamValue value)
 
 BEGIN_FACTORY_DEF("DundasDSP", "", "")
 DEF_CLASS2(INLINE_UID_FROM_FUID(dundastrip::processorId), PClassInfo::kManyInstances, kVstAudioEffectClass,
-           "DundaStrip", Vst::kDistributable, "Fx|Channel Strip", "0.7.3", kVstVersionString,
+           "DundaStrip", Vst::kDistributable, "Fx|Channel Strip", "0.8.0", kVstVersionString,
            dundastrip::Processor::create)
 DEF_CLASS2(INLINE_UID_FROM_FUID(dundastrip::controllerId), PClassInfo::kManyInstances, kVstComponentControllerClass,
-           "DundaStrip Controller", 0, "", "0.7.3", kVstVersionString, dundastrip::Controller::create)
+           "DundaStrip Controller", 0, "", "0.8.0", kVstVersionString, dundastrip::Controller::create)
 DEF_CLASS2(INLINE_UID_FROM_FUID(dundastrip::zeroProcessorId), PClassInfo::kManyInstances, kVstAudioEffectClass,
-           "DundaStrip Zero Latency", Vst::kDistributable, "Fx|Channel Strip", "0.7.3", kVstVersionString,
+           "DundaStrip Zero Latency", Vst::kDistributable, "Fx|Channel Strip", "0.8.0", kVstVersionString,
            dundastrip::Processor::createZero)
 DEF_CLASS2(INLINE_UID_FROM_FUID(dundastrip::zeroControllerId), PClassInfo::kManyInstances, kVstComponentControllerClass,
-           "DundaStrip Zero Controller", 0, "", "0.7.3", kVstVersionString, dundastrip::Controller::createZero)
+           "DundaStrip Zero Controller", 0, "", "0.8.0", kVstVersionString, dundastrip::Controller::createZero)
 END_FACTORY
