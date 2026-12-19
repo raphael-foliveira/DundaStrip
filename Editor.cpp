@@ -1,5 +1,6 @@
 #include "Plugin.h"
 #include "Dsp.h"
+#include "ReductionMeter.h"
 #include "public.sdk/source/common/pluginview.h"
 #include <windows.h>
 #include <windowsx.h>
@@ -29,6 +30,10 @@ const Color back(15,19,26), panel(25,31,41), field(34,42,54), edge(49,60,75),
 const Color keyTint(148,222,161);
 const Color tints[]={ice,ice,mint,gold,lilac,ice,keyTint};
 using Str=std::wstring;
+// Only the panel travel is reversed. Host values, presets and typed times
+// retain the original time calibration.
+bool speedDial(int id) { return id==fetAttack || id==fetRelease; }
+bool fetGain(int id) { return id==fetInput || id==fetOutput; }
 Color fade(Color c,int alpha) { return Color(BYTE(alpha),c.GetR(),c.GetG(),c.GetB()); }
 Color shade(Color c,float factor) {
     auto channel=[factor](BYTE v){return BYTE(std::min(255.f,v*factor));};
@@ -159,6 +164,7 @@ public:
         trace.fill(-96.f);
         controller->pollMeters(scope);
         inMeter = outMeter = {};
+        needle={};
         sync();
         SetTimer(window, 1, 40, nullptr);
         return CPluginView::attached(parent, type);
@@ -236,9 +242,7 @@ private:
                 double now=GetTickCount64()*.001;
                 bool redraw=inMeter.update(m.input,now);
                 redraw|=outMeter.update(m.output,now);
-                double gr=std::max(m.compression,compMeter-1.2);
-                redraw|=gr!=compMeter;
-                compMeter=gr;
+                redraw|=needle.update(v[compOn]>=.5 && v[bypass]<.5 ? m.compression:0.,now);
                 auto updateLight=[&](int i,int id,double attenuation) {
                     double db=-level(1-std::min(.999999,attenuation));
                     bool off=v[id]<.5 || v[bypass]>=.5;
@@ -311,7 +315,7 @@ private:
                         if (!hasQ(v,base)) return 0;
                         id=base+((w&MK_CONTROL) && !isPass(bandShape(v,base))?db:q);
                     }
-                    edit(id,v[id]+step);
+                    edit(id,v[id]+(speedDial(id)?-step:step));
                     return 0;
                 }
                 break;
@@ -584,7 +588,6 @@ private:
                 if (id==eqModeA || id==eqModeB) {
                     if (v[id]==h.option) break;
                     side=id-eqModeA;
-                    inspect[side]=false;
                     probeX=-1;
                     hint.clear();
                 }
@@ -661,14 +664,14 @@ private:
                 next=L"Clean and FET remember separate controls. Use the power button to enable compression.";
             if (h.action==Dial && h.id==fetRatio)
                 next=L"Drag or scroll to step through ratios    ·    Right-click to choose    ·    All adds color and a faster recovery.";
-            if (h.action==Dial && h.id==fetInput)
-                next=L"Raise Input to drive the FET harder. Use Output to level-match the compressed signal.";
+            if (h.action==Dial && fetGain(h.id))
+                next=L"Alt-drag Input or Output to move the other gain by the opposite amount. Hold Shift for fine adjustment.";
             if (h.action==Menu && h.id==character)
                 next=L"Wet levels follow Line at the same Drive setting. Use Trim to match bypass.";
             if (h.action==Dial && h.id==fetMix)
                 next=L"Blend dry and compressed audio. Output trims the wet side before the blend.";
-            if (h.action==Dial && (h.id==fetAttack || h.id==fetRelease))
-                next=L"Turn left for faster timing. Attack is in microseconds, Release in milliseconds.";
+            if (h.action==Dial && speedDial(h.id))
+                next=L"Turn clockwise for faster timing. Attack is in microseconds, Release in milliseconds.";
             if (h.action==Select && (h.id==eqModeA || h.id==eqModeB))
                 next=L"Switch EQ models for this stage. Graphic and Console keep their own settings.";
             if (h.action==Dial && specs[h.id].consoleQ)
@@ -751,7 +754,30 @@ private:
             ratioPosition=std::clamp(ratioPosition+dy,0.,112.);
             double next=snap(first,ratioPosition/112);
             if (v[first]!=next) setValue(first,next);
-        } else if (first>=0 && dy) setValue(first,v[first]+dy/160);
+        } else if (fetGain(first)) {
+            // Alt may be pressed or released during the drag. Only open a
+            // second host edit while both controls are moving together.
+            const bool linked=(GetKeyState(VK_MENU)&0x8000)!=0;
+            if (linked && second<0) {
+                second=first==fetInput?fetOutput:fetInput;
+                controller->beginEdit(second);
+                invalidate();
+            } else if (!linked && second>=0) {
+                controller->endEdit(second);
+                second=-1;
+                invalidate();
+            }
+            if (dy && linked) {
+                // Both gains are linear +/-24 dB. Stop together at either limit.
+                const double delta=std::clamp(dy/160,std::max(-v[first],v[second]-1.),
+                                                      std::min(1.-v[first],v[second]));
+                const double other=v[second]-delta;
+                if (delta) {
+                    setValue(first,v[first]+delta);
+                    setValue(second,other);
+                }
+            } else if (dy) setValue(first,v[first]+dy/160);
+        } else if (first>=0 && dy) setValue(first,v[first]+(speedDial(first)?-dy:dy)/160);
         lastX=x; lastY=y;
     }
     void finishDrag(bool apply) {
@@ -787,21 +813,20 @@ private:
             return x+width*float(std::clamp((value-low)/(high-low),0.,1.));
         }
     };
-    static constexpr MeterScale ioScale{245,264,-60,6,3}, grScale{634,270,0,18,1};
-    static constexpr float inY=17, outY=36, grY=616;
+    static constexpr MeterScale ioScale{245,264,-60,6,3};
+    static constexpr float inY=17, outY=36;
 
     // Cache the labels and ticks with the controls. Tick marks, bar segments
     // and held peaks share the same dB-to-pixel mapping.
     void ruler(Art a,const MeterScale& scale,float y) {
-        const bool peak=scale.low<0;
-        a.text(peak?L"dBFS":L"dB",scale.x-40,y+9,32,18,10.5f,dim,true,false);
+        a.text(L"dBFS",scale.x-40,y+9,32,18,10.5f,dim,true,false);
         for (int db=scale.low;db<=scale.high;db+=scale.step) {
             const float x=scale.position(db);
-            const bool label=peak ? db%(db<-24?12:6)==0 : db%3==0;
-            const Color ink=peak && db==0?white:dim;
+            const bool label=db%(db<-24?12:6)==0;
+            const Color ink=db==0?white:dim;
             a.line(x,y+7,x,y+(label?11:9),label?ink:muted);
             if (!label) continue;
-            Str sign=db<0?L"−":peak && db>0?L"+":L"";
+            Str sign=db<0?L"−":db>0?L"+":L"";
             a.text(sign+std::to_wstring(std::abs(db)),x-16,y+9,32,18,10.5f,ink,true);
         }
     }
@@ -814,6 +839,58 @@ private:
             if (end>x) a.g.FillRectangle(&fill,x,y-3,std::min(end,stop)-x,6.f);
         }
     }
+    // Keep the scale in the cached controls layer. The moving needle and
+    // the engraved ticks use the same angular mapping and off-screen pivot.
+    static constexpr float pivotX=812, pivotY=668, radiusGR=168, sweepGR=29;
+    static float grAngle(double value) { return sweepGR*float(1.-2.*value); }
+    static PointF grPoint(float angle,float radius) {
+        float radians=float(angle*pi/180.);
+        return {pivotX+radius*std::sin(radians),pivotY-radius*std::cos(radians)};
+    }
+    void grFace(Art a) {
+        const bool on=v[compOn]>=.5 && v[bypass]<.5;
+        a.box(710,480,204,64,Color(9,12,16),Color(62,72,83),11);
+        GraphicsPath face;
+        roundedPath(face,713,483,198,58,7);
+        LinearGradientBrush paper(PointF(812,483),PointF(812,541),
+            on?Color(255,236,191):Color(170,169,155),on?Color(247,212,151):Color(140,138,125));
+        a.g.FillPath(&paper,&face);
+        auto saved=a.g.Save();
+        a.g.SetClip(&face);
+        LinearGradientBrush inset(PointF(812,482),PointF(812,491),Color(115,55,33,12),Color(0,55,33,12));
+        a.g.FillRectangle(&inset,713,483,198,7);
+        const Color ink(48,39,32), red=on?Color(174,49,28):Color(116,58,43);
+        const float knee=grAngle(ReductionMeter::deflection(10));
+        RectF arc(pivotX-radiusGR,pivotY-radiusGR,2*radiusGR,2*radiusGR);
+        Pen normal(ink,1.25f), hot(red,2.6f);
+        a.g.DrawArc(&normal,arc,270+knee,sweepGR-knee);
+        a.g.DrawArc(&hot,arc,270-sweepGR,knee+sweepGR);
+        for (int half=0;half<=40;++half) {
+            if (half>10 && half%2) continue;
+            int db=half/2;
+            bool major=half%2==0 && (db<=3 || db==5 || db==7 || db==10 || db==15 || db==20);
+            float angle=grAngle(ReductionMeter::deflection(.5*half));
+            auto outer=grPoint(angle,radiusGR), inner=grPoint(angle,radiusGR-(major?7.f:3.5f));
+            Color c=db>=10?red:ink;
+            a.line(outer.X,outer.Y,inner.X,inner.Y,c,major?1.6f:1.f);
+            if (major) {
+                auto pos=grPoint(angle,radiusGR+8);
+                a.text(std::to_wstring(db),pos.X-10,pos.Y-7,20,14,10.5f,c,true);
+            }
+        }
+        a.line(777,525,788,525,fade(ink,115));
+        a.line(836,525,847,525,fade(ink,115));
+        a.text(L"GR  dB",790,515,44,19,11,ink,true);
+        a.g.Restore(saved);
+    }
+    void grNeedle(Art a) {
+        const float angle=grAngle(needle.position);
+        const auto tip=grPoint(angle,radiusGR+1);
+        const float x=pivotX+(pivotY-540)*std::tan(float(angle*pi/180.));
+        float y=extraHeight;
+        a.line(x+1.4f,540+y,tip.X+1.4f,tip.Y+1+y,Color(72,55,30,10),2.3f);
+        a.line(x,540+y,tip.X,tip.Y+y,Color(37,31,29),1.8f);
+    }
     void meters(Art a) {
         auto peak=[&](const PeakDisplay& display,float y) {
             meter(a,ioScale,y,display.level,display.held>0?salmon:mint);
@@ -824,7 +901,7 @@ private:
         };
         peak(inMeter,inY);
         peak(outMeter,outY);
-        meter(a,grScale,grY+extraHeight,compMeter,v[compMode]>=.5?lilac:ice);
+        grNeedle(a);
         auto light=[&](float x,Color led,bool active) {
             float y=497+extraHeight;
             if (active) {
@@ -863,7 +940,6 @@ private:
             a.text(label+(zero?L"1×":rates[int(plain(id,v[id]))])+(zero?L"":L"  ▾"),x,29,w,31,12,zero?muted:white,true);
             if (!zero) zone(Menu,id,x,29,w,31);
         }
-        a.text(zero?L"0 SAMPLES":L"40 SAMPLES",735,6,116,20,10.5f,zero?mint:dim,true);
         a.box(735,29,116,31,zero?fade(mint,36):panel,zero?fade(mint,150):edge,10);
         a.dot(750,44.5f,3.5f,zero?mint:muted,zero?mint:muted);
         a.text(L"Zero Latency",757,29,89,31,12,zero?mint:dim,true);
@@ -1242,7 +1318,7 @@ private:
         a.text(label+num(d,2)+L" dB",x,yy,160,30,12.5f,c,true);
     }
     void dial(Art a,float x,float y,float r,int id,Color tint,bool large=false) {
-        const float angle=float(v[id])*270;
+        const float angle=float(speedDial(id)?1.-v[id]:v[id])*270;
         const float start=specs[id].low<0 && specs[id].high>0 ? float(specs[id].norm(0))*270:0;
         auto spoke=[&](float deg,float from,float to,Color color,float w) {
             float dx=float(std::cos((135+deg)*pi/180)),dy=float(std::sin((135+deg)*pi/180));
@@ -1343,11 +1419,13 @@ private:
             }
         }
     }
-    void knob(Art a,float x,int id,const Str& name,Color tint) {
-        dial(a,x,564,20,id,tint);
-        a.text(name,x-31,514,62,23,11.7f,dim,true);
-        a.text(readout(id),x-34,586,68,22,11.5f,tint,true);
-        zone(Dial,id,x-27,514,54,94);
+    void knob(Art a,float x,int id,const Str& name,Color tint,float y=564) {
+        bool linked=drag.action==Dial && fetGain(first) && second>=0 && fetGain(id);
+        if (linked) tint=mint;
+        dial(a,x,y,20,id,tint);
+        a.text(name,x-31,y-50,62,23,11.7f,linked?mint:dim,true);
+        a.text(readout(id),x-34,y+22,68,22,11.5f,tint,true);
+        zone(Dial,id,x-27,y-50,54,94);
     }
     void modes(Art a,int id,float x,float w,Color c,float y=612) {
         int count=specs[id].steps()+1;
@@ -1426,21 +1504,21 @@ private:
         bool fet=v[compMode]>=.5;
         Color tint=fet?lilac:ice;
         group(586,336,L"Compressor",compOn,tint);
-        modes(a,compMode,813,104,tint,485);
+        modes(a,compMode,595,110,tint,514);
+        grFace(a);
+        constexpr float rowY=594;
         if (fet) {
-            knob(a,616,fetInput,L"Input",tint);
-            knob(a,671,fetRatio,L"Ratio",v[fetRatio]==1?salmon:tint);
-            knob(a,726,fetAttack,L"Attack",tint);
-            knob(a,781,fetRelease,L"Release",tint);
-            knob(a,836,fetMix,L"Mix",tint);
-            knob(a,891,fetOutput,L"Output",tint);
+            knob(a,616,fetInput,L"Input",tint,rowY);
+            knob(a,671,fetRatio,L"Ratio",v[fetRatio]==1?salmon:tint,rowY);
+            knob(a,726,fetAttack,L"Attack",tint,rowY);
+            knob(a,781,fetRelease,L"Release",tint,rowY);
+            knob(a,836,fetMix,L"Mix",tint,rowY);
+            knob(a,891,fetOutput,L"Output",tint,rowY);
         } else {
             const wchar_t* labels[]={L"Thresh",L"Ratio",L"Attack",L"Release",L"Knee"};
-            for (int i=0;i<5;++i) knob(a,616+55*i,threshold+i,labels[i],ice);
-            knob(a,891,compMakeup,L"Makeup",ice);
+            for (int i=0;i<5;++i) knob(a,616+55*i,threshold+i,labels[i],ice,rowY);
+            knob(a,891,compMakeup,L"Makeup",ice,rowY);
         }
-        a.text(L"GR",grScale.x-40,grY-10,34,20,11,dim,true,false);
-        ruler(a,grScale,grY);
         group(930,129,L"Clip",clipOn,salmon);
         modes(a,shape,938,116,salmon);
         knob(a,961,ceiling,L"Thresh",salmon);
@@ -1463,6 +1541,11 @@ private:
             else if (v[bypass]>=.5) tip=zero?L"Bypassed    ·    Zero added delay.":L"Bypassed    ·    The original signal is passing through with latency compensation.";
             else if (typing>=0) tip=L"Enter a value, then press Enter to apply or Esc to cancel. Use k for kilohertz.";
             else if (drag.action==Slot) tip=L"Release to place the stage in the highlighted position.";
+            else if (drag.action==Dial && fetGain(drag.id))
+                tip=second>=0 ? L"Input and Output linked    ·    Equal and opposite dB changes    ·    Release Alt to unlink"
+                              : L"Hold Alt for opposite Input and Output moves    ·    Shift for precision    ·    Ctrl-click to reset";
+            else if (drag.action==Dial && speedDial(drag.id))
+                tip=L"Clockwise is faster    ·    Shift for precision    ·    Ctrl-click to reset    ·    Double-click to type";
             else if (drag.action==Dial && drag.id==fetRatio)
                 tip=L"FET ratio    ·    4:1    /    8:1    /    12:1    /    20:1    /    All    ·    Ctrl-click to reset";
             else if (drag.action==Dial) tip=wide(specs[drag.id].title)+L"    ·    Shift for precision    ·    Ctrl-click to reset    ·    Double-click to type";
@@ -1479,7 +1562,7 @@ private:
             else if (isPass(bandShape(v,band(side,selection[side]))))
                 tip=L"Drag horizontally for cutoff    ·    Drag vertically or scroll for resonance    ·    Q 0.707 gives a smooth Butterworth roll-off";
             a.text(tip,20,650,922,24,11.7f,dim,false,false);
-            a.text(L"DundaStrip   0.8.1",945,650,116,24,11,muted,true);
+            a.text(L"DundaStrip   0.8.2",945,650,116,24,11,muted,true);
         }
         a.g.Restore(previous);
     }
@@ -1540,7 +1623,8 @@ private:
     Settings curveSettings{};
     int consoleSelection[2]{};
     PeakDisplay inMeter,outMeter;
-    double compMeter=0,rate=48000;
+    ReductionMeter needle;
+    double rate=48000;
     Values v{};
     std::vector<Hit> zones;
     Hit drag{};

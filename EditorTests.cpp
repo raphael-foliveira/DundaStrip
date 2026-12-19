@@ -1,5 +1,6 @@
 // Load the actual x64 binary into a hidden window and exercise the native editor.
 #include "Params.h"
+#include "ReductionMeter.h"
 #include "public.sdk/source/vst/hosting/hostclasses.h"
 #include "public.sdk/source/vst/hosting/parameterchanges.h"
 #include "public.sdk/source/common/memorystream.h"
@@ -54,6 +55,22 @@ struct TestFrame : IPlugFrame {
 int wmain(int argc,wchar_t** argv)
 {
     require(argc>=2,"binary path");
+    {
+        ReductionMeter meter;
+        require(!meter.update(0,0) && ReductionMeter::deflection(0)==0 &&
+                ReductionMeter::deflection(25)==1,"GR scale endpoints");
+        for (int db=1;db<=20;++db)
+            require(ReductionMeter::deflection(db)>ReductionMeter::deflection(db-1),"GR tick order");
+        meter.update(6,.04);
+        const double struck=meter.position;
+        require(struck>0 && struck<ReductionMeter::deflection(6),"needle responds to a short hit");
+        for (int i=2;i<=25;++i) meter.update(6,i*.04);
+        require(meter.position==ReductionMeter::deflection(6),"needle settles on calibrated tick");
+        meter.update(0,1.04);
+        require(meter.position>struck,"needle returns more slowly than it rises");
+        for (int i=27;i<=55;++i) meter.update(0,i*.04);
+        require(meter.position==0 && !meter.update(0,2.4),"needle comes to rest");
+    }
     auto lib=LoadLibraryW(argv[1]);
     require(lib,"load module");
     auto init=reinterpret_cast<bool(*)()>(GetProcAddress(lib,"InitDll"));
@@ -297,12 +314,23 @@ int wmain(int argc,wchar_t** argv)
     render(argc>10?argv[10]:nullptr);
     Values before{};
     for (int p=0;p<parameterCount;++p) before[p]=val(p);
+    auto checkConsoleRecall=[&](int stage,int graphic,int console) {
+        const auto panel=render(nullptr,true);
+        click(graphic,175);
+        require(!val(eqModeA+stage) && render(nullptr,true)!=panel,"switch to Graphic");
+        click(console,175);
+        require(val(eqModeA+stage) && render(nullptr,true)==panel,"restore Console view after Graphic");
+    };
     click(812,175);
+    checkConsoleRecall(1,905,1000); // A on Knobs, B on Curve
+    checkConsoleRecall(0,395,480);
     render(argc>15?argv[15]:nullptr);
     click(290,175);
+    checkConsoleRecall(0,395,480); // both on Curve
     render(argc>16?argv[16]:nullptr);
     click(290,175);
     click(690,175);
+    checkConsoleRecall(1,905,1000); // focused B
     auto inspected=render(nullptr,true);
     SendMessageW(child,WM_MOUSEMOVE,0,MAKELPARAM(515,388));
     require(render(argc>14?argv[14]:nullptr,true)!=inspected,"analogue response probe");
@@ -597,34 +625,76 @@ int wmain(int argc,wchar_t** argv)
     drag(545,624,545,597);
     drag(486,624,486,632);
     require(val(emphasisGain)>.5 && val(emphasisHz)<defaults[emphasisHz],"compact emphasis fields");
-    drag(884,566,884,548);
+    drag(884,594,884,576);
     require(val(compMakeup)>defaults[compMakeup],"makeup knob");
     const double cleanMakeup=val(compMakeup), cleanRatio=val(ratio);
-    click(888,497);
+    const double cleanAttack=val(attack);
+    drag(726,594,726,584);
+    require(val(attack)>cleanAttack,"Clean retains conventional timing travel");
+    drag(726,594,726,604);
+    click(676,526);
     require(val(compMode)==1 && val(compOn)==1,"switch to FET");
+    for (int id:{fetAttack,fetRelease}) {
+        const int x=id==fetAttack?726:781;
+        wheel(x,594,1);
+        require(val(id)<defaults[id],"FET wheel up shortens time");
+        drag(x,594,x,390);
+        require(val(id)==0,"clockwise endpoint is fastest");
+        drag(x,594,x,804);
+        require(val(id)==1,"counterclockwise endpoint is slowest");
+        drag(x,594,x,594,MK_CONTROL);
+        require(val(id)==defaults[id],"FET timing reset");
+    }
+    // Exercise both directions and live modifier changes. Only the hidden
+    // host's thread-local keyboard state changes during these gestures.
+    for (int x:{616,891}) {
+        const int lead=x==616?fetInput:fetOutput, other=x==616?fetOutput:fetInput;
+        beginDrag(x,594);
+        BYTE keys[256]{};
+        GetKeyboardState(keys);
+        auto moveGain=[&](int y,bool linked,WPARAM flags=0) {
+            keys[VK_MENU]=keys[VK_LMENU]=linked?0x80:0;
+            SetKeyboardState(keys);
+            SendMessageW(child,WM_MOUSEMOVE,MK_LBUTTON|flags,MAKELPARAM(x,y));
+        };
+        moveGain(578,false);
+        require(std::abs(plain(lead,val(lead))-4.8)<1e-8 && val(other)==.5,"unlinked FET gain");
+        moveGain(558,true);
+        require(std::abs(plain(lead,val(lead))-10.8)<1e-8 &&
+                std::abs(plain(other,val(other))+6.)<1e-8,"Alt applies equal and opposite dB changes");
+        moveGain(538,true,MK_SHIFT);
+        require(std::abs(plain(other,val(other))+6.9)<1e-8,"fine linked adjustment");
+        moveGain(810,true);
+        require(std::abs(plain(lead,val(lead))+19.2)<1e-8 && val(other)==1.,"stop at linked gain limit");
+        moveGain(800,false);
+        require(val(other)==1. && plain(lead,val(lead))>-19.2,"release Alt resumes one knob");
+        SendMessageW(child,WM_LBUTTONUP,0,MAKELPARAM(x,800));
+        drag(616,594,616,594,MK_CONTROL);
+        drag(891,594,891,594,MK_CONTROL);
+    }
     for (int i=1;i<=5;++i) {
-        wheel(671,564,1);
+        wheel(671,594,1);
         require(val(fetRatio)==std::min(i,4)*.25,"FET ratio wheel");
     }
-    wheel(671,564,-1);
+    wheel(671,594,-1);
     require(val(fetRatio)==.75,"FET ratio wheel down from All");
-    drag(671,564,671,564,MK_CONTROL);
+    drag(671,594,671,594,MK_CONTROL);
     require(val(fetRatio)==0,"reset to 4:1");
-    beginDrag(671,564);
+    beginDrag(671,594);
     for (int px=1;px<=112;++px) {
-        SendMessageW(child,WM_MOUSEMOVE,MK_LBUTTON,MAKELPARAM(671,564-px));
+        SendMessageW(child,WM_MOUSEMOVE,MK_LBUTTON,MAKELPARAM(671,594-px));
         require(val(fetRatio)==.25*std::round(px/28.),"slow FET ratio drag");
     }
-    SendMessageW(child,WM_LBUTTONUP,0,MAKELPARAM(671,452));
-    drag(616,564,616,538);
-    drag(726,564,726,591);
-    drag(781,564,781,574);
-    drag(836,564,836,602);
-    drag(891,564,891,578);
+    SendMessageW(child,WM_LBUTTONUP,0,MAKELPARAM(671,482));
+    drag(616,594,616,568);
+    drag(726,594,726,567);
+    drag(781,594,781,584);
+    drag(836,594,836,632);
+    drag(891,594,891,608);
     require(val(fetInput)>.5 && val(fetAttack)<defaults[fetAttack] && val(fetRelease)<defaults[fetRelease] &&
             val(fetMix)<1 && val(fetOutput)<.5,"FET dials");
     double fetDrive=val(fetInput);
-    click(835,497);
+    click(622,526);
     require(val(compMode)==0 && val(compMakeup)==cleanMakeup && val(ratio)==cleanRatio &&
             val(fetInput)==fetDrive && val(fetRatio)==1,"compressors retain independent values");
     require(ctl->getParamNormalized(hpOn)==1 && ctl->getParamNormalized(driveOn)==1 &&
@@ -660,7 +730,7 @@ int wmain(int argc,wchar_t** argv)
     require(ctl->setComponentState(saved)==kResultOk,"round trip");
     for (int i=0;i<parameterCount;++i) require(patch[i]==val(i),"state mismatch");
     render();
-    click(835,497);
+    click(622,526);
     patch[compMode]=0;
     require(component->setState(state(11,patch))==kResultOk,"restore Clean");
     ProcessSetup setup{kRealtime,kSample32,512,48000};
@@ -705,7 +775,7 @@ int wmain(int argc,wchar_t** argv)
     click(812,175);
     click(905,175);
     render(argc>17?argv[17]:nullptr);
-    click(895,629);
+    click(676,658);
     require(val(compMode)==1 && val(fetRatio)==1,"FET recall in tall layout");
     patch[compMode]=1;
     require(component->setState(state(11,patch))==kResultOk,"FET audio preview");

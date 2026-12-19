@@ -53,7 +53,7 @@ Select **Console** on either EQ to use its four-band controls. Moving an EQ in t
 
 ![Two independent four-band Console EQs on either side of Drive](Console.png)
 
-Click **Curve** on either panel to inspect and edit its four bands. The solid line shows the selected EQ. The dashed line shows the other active EQ, and the dotted line shows the separate filters. Hover over the graph to measure the selected EQ at a frequency. Click **Knobs** to return. Switching views leaves the audio unchanged.
+Click **Curve** on either panel to inspect and edit its four bands. The solid line shows the selected EQ. The dashed line shows the other active EQ, and the dotted line shows the separate filters. Hover over the graph to measure the selected EQ at a frequency. Click **Knobs** to return. Each EQ remembers its view when you switch to Graphic and back to Console. Switching views leaves the audio unchanged.
 
 ![Inspecting a Console EQ response with the other EQ shown as a dashed curve](Response.png)
 
@@ -141,8 +141,9 @@ Gate starts bypassed, just after the two filters. Drag its tile anywhere between
 Turn on the compressor with its power button, then choose **Clean** or **FET**. Each mode remembers its own settings. Both link the channels in stereo and work without lookahead.
 
 - **Clean** combines a peak detector with a short average of signal power. Isolated hits recover faster than sustained notes. Set Threshold, Ratio, Attack, Release and Knee, then adjust Makeup from −12 to +24 dB. Set Ratio fully clockwise or type `inf` for ∞:1. Transients can still pass through. Use the output clipper for a strict sample ceiling.
-- **FET** uses feedback compression. Drag or scroll the Ratio knob through **4:1**, **8:1**, **12:1**, **20:1** and **All**. Right-click or double-click to pick from the list. Ctrl-click resets to 4:1. Higher ratios also raise the threshold, so turn up Input until you see the desired reduction. **All** lets more of the initial hit through, adds stronger coloration and recovers quickly. Attack spans 20–4000 µs and Release spans 50–1100 ms. Turn left for faster timing.
-- **Parallel compression** works inside FET. Start at 100% Mix, match the wet level with Output, then lower Mix to bring the original signal back. The GR meter tracks gain reduction before output trim and blending.
+- **FET** uses feedback compression. Drag or scroll the Ratio knob through **4:1**, **8:1**, **12:1**, **20:1** and **All**. Right-click or double-click to pick from the list. Ctrl-click resets to 4:1. Higher ratios also raise the threshold, so turn up Input until you see the desired reduction. **All** lets more of the initial hit through, adds stronger coloration and recovers quickly. Attack spans 20–4000 µs and Release spans 50–1100 ms. Turn either FET timing knob clockwise, drag up or scroll up for faster timing. The values show the actual time. This direction change preserves the timing in existing projects and automation.
+- **Link FET Input and Output** by holding Alt while dragging either knob. Adding 3 dB to Input takes 3 dB off Output, for example. Release Alt to resume adjusting just one knob. Hold Shift for fine adjustment. Both controls stop if either reaches its limit. Compression can still change perceived loudness.
+- **Parallel compression** works inside FET. Start at 100% Mix, match the wet level with Output, then lower Mix to bring the original signal back. The needle in both modes shows gain reduction before output trim and blending, from 0 dB on the right to 20 dB on the left.
 
 ![FET compressor with the Ratio knob set to All](FET.png)
 
