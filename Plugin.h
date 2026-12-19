@@ -67,7 +67,7 @@ public:
     Steinberg::IPlugView* PLUGIN_API createView(Steinberg::FIDString type) override;
     Steinberg::tresult PLUGIN_API notify(Steinberg::Vst::IMessage* message) override;
     double curveSampleRate() const { return sampleRate.load(std::memory_order_relaxed); }
-    MeterReading pollMeters(int mode=scopeOff);
+    MeterReading pollMeters(int mode=scopeOff,bool pollAnalyzer=true);
     bool readSpectrum(int mode,Spectrum& result) {
         if (available.exchange(scopeOff,std::memory_order_acquire)!=mode || !mode) return false;
         for (int i=0;i<spectrumSize;++i) result[i]=spectrum[i].load(std::memory_order_relaxed);

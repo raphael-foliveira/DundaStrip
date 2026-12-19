@@ -213,7 +213,7 @@ int wmain(int argc,wchar_t** argv)
     require(parent && view && view->attached(parent,kPlatformTypeHWND)==kResultOk,"attach");
     auto child=GetWindow(parent,GW_CHILD);
     require(child,"child");
-    auto render=[&](const wchar_t* path=nullptr,bool inspectGraph=false,bool inspectMeters=false){
+    auto render=[&](const wchar_t* path=nullptr,bool inspectGraph=false,bool inspectMeters=false,bool inspectGR=false){
         RECT rc{};
         GetClientRect(child,&rc);
         Gdiplus::Bitmap image(rc.right,rc.bottom,PixelFormat32bppRGB);
@@ -238,6 +238,7 @@ int wmain(int argc,wchar_t** argv)
             image.UnlockBits(&data);
         };
         if(inspectGraph) hashArea({70,220,958,336});
+        if(inspectGR) hashArea({714,616,196,57});
         if(inspectMeters) {
             hashArea({202,5,317,63});
             hashArea({1073,80,120,697});
@@ -808,6 +809,26 @@ int wmain(int argc,wchar_t** argv)
     require(component->setState(state(11,patch))==kResultOk,"FET audio preview");
     run(40);
     render(argc>19?argv[19]:nullptr);
+    // Withhold WM_TIMER during a busy drag. The needle must still move
+    // before button-up, even with no timer messages from the host loop.
+    const double previousInput=val(fetInput);
+    beginDrag(616,726);
+    auto previousNeedle=render(nullptr,false,false,true);
+    int movements=0;
+    for(int i=1;i<=6;++i) {
+        const float amplitude=i<4?.8f:.001f;
+        for(int j=0;j<512;++j) l[j]=r[j]=float(amplitude*std::sin(6.283185307179586*j/32));
+        for(int block=0;block<8;++block)
+            require(audio->process(process)==kResultOk,"audio while dragging FET Input");
+        Sleep(20);
+        SendMessageW(child,WM_MOUSEMOVE,MK_LBUTTON,MAKELPARAM(616,726-3*i));
+        auto current=render(nullptr,false,false,true);
+        if(current!=previousNeedle) ++movements;
+        previousNeedle=current;
+    }
+    require(movements>=3 && val(fetInput)>previousInput,"GR stays live during FET Input drag");
+    SendMessageW(child,WM_LBUTTONUP,0,MAKELPARAM(616,708));
+    require(ctl->setParamNormalized(fetInput,previousInput)==kResultOk,"restore FET Input");
     for(int style:{Tape,ColorTube}){
         patch[character]=specs[character].norm(style);
         require(component->setState(state(11,patch))==kResultOk,"new drive audio state");

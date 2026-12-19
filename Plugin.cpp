@@ -25,6 +25,7 @@ constexpr char trackingOff[]="DundaStrip.TrackingOff";
 constexpr int32 stateVersion=12;
 constexpr char curveRateMessage[] = "DundaStrip.CurveSampleRate";
 constexpr const char* requests[]={"DundaStrip.Meters","DundaStrip.Input","DundaStrip.Output"};
+constexpr char fastMeters[]="DundaStrip.LevelsOnly";
 constexpr char clipMeterResponse[] = "DundaStrip.ClipMeterResponse";
 
 static bool readState(IBStream* state, Values& values,bool& zero)
@@ -131,8 +132,10 @@ public:
                 zeroLatency.store(zero);
                 return sendMessageID(zero?trackingOn:trackingOff);
             }
-            for (int mode=scopeOff;mode<=scopeOut;++mode) {
-                if (std::strcmp(message->getMessageID(),requests[mode])!=0) continue;
+            const bool levelsOnly=std::strcmp(id,fastMeters)==0;
+            int mode=scopeOff;
+            while (!levelsOnly && mode<=scopeOut && std::strcmp(id,requests[mode])!=0) ++mode;
+            if (mode<=scopeOut) {
                 if (auto reply = owned(allocateMessage())) {
                     if (auto* attributes = reply->getAttributes()) {
                         reply->setMessageID(clipMeterResponse);
@@ -150,7 +153,7 @@ public:
                         Spectrum bins{};
                         const double rate=analysisRate.load(std::memory_order_relaxed);
                         attributes->setFloat("Rate",rate);
-                        if (analyzer.poll(mode,rate,bins)) {
+                        if (!levelsOnly && analyzer.poll(mode,rate,bins)) {
                             attributes->setBinary(mode==scopeIn?"Pre":"Post",bins.data(),sizeof(bins));
                         }
                         return sendMessage(reply);
@@ -496,9 +499,9 @@ tresult PLUGIN_API Controller::notify(IMessage* message)
     return EditController::notify(message);
 }
 
-MeterReading Controller::pollMeters(int mode)
+MeterReading Controller::pollMeters(int mode,bool pollAnalyzer)
 {
-    sendMessageID(requests[mode]);
+    sendMessageID(pollAnalyzer?requests[mode]:fastMeters);
     return {clipReduction.exchange(0, std::memory_order_relaxed),
             inputMeter.consume(),outputMeter.consume(),
             compPeak.exchange(0, std::memory_order_relaxed),
@@ -529,8 +532,8 @@ tresult PLUGIN_API Controller::setParamNormalized(ParamID id,ParamValue value)
 
 BEGIN_FACTORY_DEF("DundasDSP", "", "")
 DEF_CLASS2(INLINE_UID_FROM_FUID(dundastrip::processorId), PClassInfo::kManyInstances, kVstAudioEffectClass,
-           "DundaStrip", Vst::kDistributable, "Fx|Channel Strip", "0.9.0", kVstVersionString,
+           "DundaStrip", Vst::kDistributable, "Fx|Channel Strip", "0.9.1", kVstVersionString,
            dundastrip::Processor::create)
 DEF_CLASS2(INLINE_UID_FROM_FUID(dundastrip::controllerId), PClassInfo::kManyInstances, kVstComponentControllerClass,
-           "DundaStrip Controller", 0, "", "0.9.0", kVstVersionString, dundastrip::Controller::create)
+           "DundaStrip Controller", 0, "", "0.9.1", kVstVersionString, dundastrip::Controller::create)
 END_FACTORY

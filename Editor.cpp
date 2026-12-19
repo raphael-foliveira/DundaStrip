@@ -9,6 +9,7 @@
 #include <cstring>
 #include <cwchar>
 #include <memory>
+#include <chrono>
 
 using namespace Steinberg;
 using namespace Steinberg::Vst;
@@ -162,11 +163,13 @@ public:
             return kResultFalse;
         }
         trace.fill(-96.f);
+        lastPoll=lastSpectrum=-1;
+        lastMode=-1;
         controller->pollMeters(scope);
         inMeter = outMeter = {};
         needle={};
         sync();
-        SetTimer(window, 1, 40, nullptr);
+        SetTimer(window, 1, 15, nullptr);
         return CPluginView::attached(parent, type);
     }
 
@@ -220,6 +223,52 @@ private:
         return editor ? editor->handle(hwnd, message, w, l) : DefWindowProcW(hwnd, message, w, l);
     }
 
+    void tickMeters(HWND hwnd,double now)
+    {
+        lastPoll=now;
+        const int mode=hasPlot()?scope:scopeOff;
+        // Keep collecting samples between FFTs. Meter-only requests must
+        // not switch the analyzer off or discard its ring buffer.
+        const bool spectrumDue=mode!=lastMode || (mode && now-lastSpectrum>=.035);
+        if (spectrumDue) { lastMode=mode; lastSpectrum=now; }
+        auto m=controller->pollMeters(mode,spectrumDue);
+        // A long host block can span several UI ticks. Don't treat a missing
+        // audio message as silence and bounce the GR needle back to zero.
+        const bool waiting=m.input.vu<0 && now-inMeter.lastAudio<.09;
+        if (!waiting) lastCompression=m.compression;
+        bool redraw=inMeter.update(m.input,now);
+        redraw|=outMeter.update(m.output,now);
+        redraw|=needle.update(v[compOn]>=.5 && v[bypass]<.5 ? lastCompression:0.,now);
+        auto updateLight=[&](int i,int id,double attenuation) {
+            double db=-level(1-std::min(.999999,attenuation));
+            bool off=v[id]<.5 || v[bypass]>=.5;
+            if (db<.01 || off) db=0;
+            if (db>=lightDb[i] || now>=holdUntil[i] || off) {
+                redraw|=db!=lightDb[i];
+                lightDb[i]=db;
+                holdUntil[i]=now+.16;
+            }
+        };
+        if (!waiting) {
+            updateLight(0,driveOn,m.saturation);
+            updateLight(1,clipOn,m.reduction);
+        }
+        bool passing=(waiting?gateOpen:m.openness>.01) && v[gateOn]>=.5 && v[bypass]<.5;
+        redraw|=passing!=gateOpen;
+        gateOpen=passing;
+        if (mode && spectrumDue) {
+            Spectrum bins{};
+            bool fresh=controller->readSpectrum(mode,bins);
+            for (int i=0;i<spectrumSize;++i) {
+                float dbfs=fresh?std::clamp(bins[i],-96.f,0.f):-96.f;
+                float next=dbfs>trace[i]?trace[i]+.73f*(dbfs-trace[i]):std::max(dbfs,trace[i]-2.3f);
+                plotDirty|=trace[i]!=next;
+                trace[i]=next;
+            }
+        }
+        if (sync() || redraw || plotDirty || pendingKnobs()) InvalidateRect(hwnd,nullptr,FALSE);
+    }
+
     LRESULT handle(HWND hwnd, UINT message, WPARAM w, LPARAM l)
     {
         switch (message) {
@@ -236,51 +285,32 @@ private:
             case WM_ERASEBKGND:
                 return 1;
 
-            case WM_TIMER: {
-                const int mode=hasPlot()?scope:scopeOff;
-                auto m=controller->pollMeters(mode);
-                double now=GetTickCount64()*.001;
-                bool redraw=inMeter.update(m.input,now);
-                redraw|=outMeter.update(m.output,now);
-                redraw|=needle.update(v[compOn]>=.5 && v[bypass]<.5 ? m.compression:0.,now);
-                auto updateLight=[&](int i,int id,double attenuation) {
-                    double db=-level(1-std::min(.999999,attenuation));
-                    bool off=v[id]<.5 || v[bypass]>=.5;
-                    if (db<.01 || off) db=0;
-                    if (db>=lightDb[i] || now>=holdUntil[i] || off) {
-                        redraw|=db!=lightDb[i];
-                        lightDb[i]=db;
-                        holdUntil[i]=now+.16;
-                    }
-                };
-                updateLight(0,driveOn,m.saturation);
-                updateLight(1,clipOn,m.reduction);
-                bool passing=m.openness>.01 && v[gateOn]>=.5 && v[bypass]<.5;
-                redraw|=passing!=gateOpen;
-                gateOpen=passing;
-                if (mode) {
-                    Spectrum bins{};
-                    bool fresh=controller->readSpectrum(mode,bins);
-                    for (int i=0;i<spectrumSize;++i) {
-                        float dbfs=fresh?std::clamp(bins[i],-96.f,0.f):-96.f;
-                        float next=dbfs>trace[i]?trace[i]+.73f*(dbfs-trace[i]):std::max(dbfs,trace[i]-2.3f);
-                        redraw|=trace[i]!=next;
-                        trace[i]=next;
-                    }
-                }
-                if (sync()) invalidate();
-                else if (redraw) InvalidateRect(hwnd,nullptr,FALSE);
+            case WM_TIMER:
+                if (w==1) tickMeters(hwnd,seconds());
                 return 0;
-            }
             case WM_LBUTTONDOWN: case WM_LBUTTONDBLCLK: case WM_RBUTTONDOWN:
                 SetFocus(hwnd);
                 down(GET_X_LPARAM(l)/sx(),GET_Y_LPARAM(l)/sy(),message,w);
                 return 0;
             case WM_MOUSEMOVE:
                 move(GET_X_LPARAM(l)/sx(),GET_Y_LPARAM(l)/sy(),w);
+                // WM_TIMER is lower priority than mouse and paint messages.
+                // Serve a due tick during continuous drags, even under capture.
+                if (drag.action!=Nothing) {
+                    const auto now=seconds();
+                    if (now-lastPoll>=.015) {
+                        tickMeters(hwnd,now);
+                        UpdateWindow(hwnd);
+                    }
+                }
                 return 0;
             case WM_MOUSELEAVE:
-                if (!hint.empty() || probeX>=0) { probeX=-1; hint.clear(); invalidate(); }
+                if (!hint.empty() || probeX>=0) {
+                    plotDirty|=probeX>=0;
+                    probeX=-1;
+                    hint.clear();
+                    refreshTip();
+                }
                 return 0;
             case WM_LBUTTONUP:
                 finishDrag(true);
@@ -374,7 +404,12 @@ private:
         if (window) { KillTimer(window,1); controller->pollMeters(scopeOff); DestroyWindow(window); }
         if (instance) { UnregisterClassW(windowClass,instance); instance=nullptr; }
         layer.reset();
+        layerPixels.clear();
+        framePixels.clear();
         if (graphicsToken) { GdiplusShutdown(graphicsToken); graphicsToken=0; }
+    }
+    static double seconds() {
+        return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
     }
     float sx() const { return float(rect.getWidth())/width; }
     float sy() const { return float(rect.getHeight())/(height+extraHeight); }
@@ -389,11 +424,27 @@ private:
         return {x+36,x+476,264};
     }
     void invalidate() { dirty=true; if (window) InvalidateRect(window,nullptr,FALSE); }
+    void refreshTip() {
+        tipDirty=true;
+        if (window) InvalidateRect(window,nullptr,FALSE);
+    }
+    bool pendingKnobs() const {
+        return std::any_of(knobs.begin(),knobs.end(),[](const auto& k){return k.changed;});
+    }
     bool sync() {
         Values next{};
         for (int i=0;i<parameterCount;++i) next[i]=controller->getParamNormalized(i);
         double sr=controller->curveSampleRate();
         if (next==v && sr==rate && zero==controller->isZeroLatency()) return false;
+        if (sr!=rate || zero!=controller->isZeroLatency()) dirty=true;
+        // Lower-row dials have fixed hit areas. Updating them doesn't require
+        // rebuilding EQ paths, labels, meter faces or the hit list.
+        for (int id=0;!dirty && id<parameterCount;++id) {
+            if (v[id]==next[id]) continue;
+            auto it=std::find_if(knobs.begin(),knobs.end(),[id](const auto& k){return k.id==id;});
+            if (it==knobs.end()) dirty=true;
+            else it->changed=true;
+        }
         zero=controller->isZeroLatency();
         v=next; rate=sr;
         return true;
@@ -410,7 +461,10 @@ private:
         norm=snap(id,norm);
         controller->setParamNormalized(id,norm);
         controller->performEdit(id,norm);
-        sync(); invalidate();
+        sync();
+        // Send every edit to the host, but coalesce high-rate pointer events
+        // into the next meter frame instead of repainting for each event.
+        if (window && (dirty || drag.action!=Dial)) InvalidateRect(window,nullptr,FALSE);
     }
     void edit(int id,double n) {
         controller->beginEdit(id);
@@ -489,6 +543,7 @@ private:
         auto h=hit(x,y);
         if (h.stage>=0) side=h.stage;
         int& selected=selection[side];
+        plotDirty|=probeX>=0;
         probeX=-1;
         nodeFocus=h.action==ConsoleNode;
         if (nodeFocus) { consoleSelection[side]=h.id; probeX=-1; }
@@ -623,7 +678,9 @@ private:
                 } else first=id;
                 if (first>=0) controller->beginEdit(first);
                 if (second>=0) controller->beginEdit(second);
-                SetCapture(window); invalidate();
+                SetCapture(window);
+                if (drag.action==Dial) refreshTip();
+                else invalidate();
                 break;
             }
             default: break;
@@ -634,7 +691,7 @@ private:
         if (drag.action==Nothing) {
             const wchar_t* next=L"";
             float probe=h.action==Probe?x:-1;
-            if (probe!=probeX) { probeX=probe; probeStage=h.stage; InvalidateRect(window,nullptr,FALSE); }
+            if (probe!=probeX) { probeX=probe; probeStage=h.stage; plotDirty=true; InvalidateRect(window,nullptr,FALSE); }
             if (h.action==Focus)
                 next=focused?L"Exit Focus and return to both EQs.":L"Expand this EQ for finer adjustment. Both EQs keep their settings.";
             if (h.action==Probe)
@@ -696,7 +753,7 @@ private:
                     TRACKMOUSEEVENT event{sizeof(TRACKMOUSEEVENT),TME_LEAVE,window,0};
                     TrackMouseEvent(&event);
                 }
-                invalidate();
+                refreshTip();
             }
             LPCWSTR cursor=h.action==Dial||h.action==Grip?IDC_SIZENS:(h.action==Node||h.action==ConsoleNode)?IDC_SIZEALL:
                 (h.action==Graph||h.action==Probe)?IDC_CROSS:h.action==Nothing?IDC_ARROW:IDC_HAND;
@@ -803,12 +860,13 @@ private:
             if (!ctrlDrag) zeroGain(base);
             else if (outerBand(h.id)) edit(base+consoleShape,1-v[base+consoleShape]);
         }
-        invalidate();
+        if (h.action==Dial && !(fetGain(h.id) && second>=0)) refreshTip();
+        else invalidate();
     }
 
     struct StageDisplay {
         PeakDisplay left,right;
-        double vu=0,lastAudio=-1;
+        double vu=0,lastAudio=-1,lastTick=-1;
         bool update(const Levels& levels,double now) {
             const double previous=vu;
             if(levels.vu>=0) {
@@ -816,8 +874,10 @@ private:
                 lastAudio=now;
             } else if(now-lastAudio>.09) {
                 // Hosts can stop sending blocks altogether when transport stops.
-                vu=vu<.001?0:vu*.6;
+                vu=vu<.001?0:vu*std::exp(-std::max(0.,now-lastTick)/.078);
             }
+            lastTick=now;
+            if (levels.vu<0 && now-lastAudio<.09) return false;
             bool redraw=left.update(levels.left,now);
             redraw|=right.update(levels.right,now);
             return redraw || std::abs(previous-vu)>.00001;
@@ -1550,12 +1610,24 @@ private:
             }
         }
     }
-    void knob(Art a,float x,int id,const Str& name,Color tint,float y=564) {
+    struct Knob {
+        float x,y;
+        int id;
+        Str name;
+        Color tint;
+        bool changed=false;
+    };
+    void paintKnob(Art a,float x,int id,const Str& name,Color tint,float y,bool label=true) {
         bool linked=drag.action==Dial && fetGain(first) && second>=0 && fetGain(id);
+        if (id==fetRatio && v[id]==1) tint=salmon;
         if (linked) tint=mint;
         dial(a,x,y,20,id,tint);
-        a.text(name,x-31,y-50,62,23,11.7f,linked?mint:dim,true);
+        if (label) a.text(name,x-31,y-50,62,23,11.7f,linked?mint:dim,true);
         a.text(readout(id),x-34,y+22,68,22,11.5f,tint,true);
+    }
+    void knob(Art a,float x,int id,const Str& name,Color tint,float y=564) {
+        knobs.push_back({x,y,id,name,tint});
+        paintKnob(a,x,id,name,tint,y);
         zone(Dial,id,x-27,y-50,54,94);
     }
     void modes(Art a,int id,float x,float w,float y=612) {
@@ -1640,7 +1712,7 @@ private:
         constexpr float rowY=594;
         if (fet) {
             knob(a,616,fetInput,L"Input",tint,rowY);
-            knob(a,671,fetRatio,L"Ratio",v[fetRatio]==1?salmon:tint,rowY);
+            knob(a,671,fetRatio,L"Ratio",tint,rowY);
             knob(a,726,fetAttack,L"Attack",tint,rowY);
             knob(a,781,fetRelease,L"Release",tint,rowY);
             knob(a,836,fetMix,L"Mix",tint,rowY);
@@ -1658,6 +1730,7 @@ private:
     void paintControls(Art a)
     {
         zones.clear();
+        knobs.clear();
         header(a);
         flow(a);
         equalizer(a);
@@ -1666,6 +1739,11 @@ private:
         zoneOffset=extraHeight;
         controls(a);
         zoneOffset=0;
+        paintTip(a);
+        a.g.Restore(previous);
+    }
+    void paintTip(Art a) {
+        tipDirty=false;
         {
             Str tip=L"Drag stages to reorder    ·    Click to add a band    ·    Hold Ctrl or scroll for Q    ·    Shift  fine    ·    Alt  axis lock    ·    Right-click a band to remove";
             if (drag.action==Grip) tip=L"Drag to resize the EQ graph. Double-click the grip to restore its default height.";
@@ -1693,9 +1771,8 @@ private:
             else if (isPass(bandShape(v,band(side,selection[side]))))
                 tip=L"Drag horizontally for cutoff    ·    Drag vertically or scroll for resonance    ·    Q 0.707 gives a smooth Butterworth roll-off";
             a.text(tip,20,650,922,24,11.7f,dim,false,false);
-            a.text(L"DundaStrip   0.9.0",1073,650,120,24,11,muted,true);
+            a.text(L"DundaStrip   0.9.1",1073,650,120,24,11,muted,true);
         }
-        a.g.Restore(previous);
     }
     void draw(HDC dc)
     {
@@ -1704,7 +1781,11 @@ private:
         int w=rc.right,h=rc.bottom;
         if (w<=0 || h<=0) return;
         if (!layer || layer->GetWidth()!=unsigned(w) || layer->GetHeight()!=unsigned(h)) {
-            layer=std::make_unique<Bitmap>(w,h,PixelFormat32bppPARGB);
+            layer.reset();
+            layerPixels.resize(size_t(w)*h);
+            framePixels.resize(size_t(w)*h);
+            layer=std::make_unique<Bitmap>(w,h,4*w,PixelFormat32bppPARGB,
+                                           reinterpret_cast<BYTE*>(layerPixels.data()));
             dirty=true;
         }
         auto configure=[&](Graphics& g) {
@@ -1717,27 +1798,76 @@ private:
             g.Clear(back);
             configure(g);
             paintControls({g});
+            plotDirty=true;
             dirty=false;
+        } else if (tipDirty || pendingKnobs()) {
+            Graphics g(layer.get());
+            configure(g);
+            g.TranslateTransform(0,extraHeight);
+            SolidBrush fill(panel);
+            for (auto& k:knobs) {
+                if (!k.changed) continue;
+                // Only erase the dial and readout, leaving its label and the
+                // filter slope selector directly above it intact.
+                const float half=k.name.empty()?33.f:27.f;
+                g.FillRectangle(&fill,k.x-half,k.y-25,2*half,69.f);
+                paintKnob({g},k.x,k.id,k.name,k.tint,k.y,false);
+                k.changed=false;
+            }
+            if (tipDirty) {
+                SolidBrush background(back);
+                g.FillRectangle(&background,0,647,width,height-647);
+                paintTip({g});
+            }
         }
-        Bitmap bmp(w,h,PixelFormat32bppPARGB);
+        Bitmap bmp(w,h,4*w,PixelFormat32bppPARGB,reinterpret_cast<BYTE*>(framePixels.data()));
         {
             Graphics g(&bmp);
-            g.Clear(Color(16,22,30));
-            configure(g);
-            spectrumPlot({g},side);
-            if (!focused) spectrumPlot({g},1-side);
-            g.ResetTransform();
-            g.DrawImage(layer.get(),0,0,w,h);
-            g.ScaleTransform(sx(),sy());
-            responseProbe({g});
+            if (plotDirty) {
+                g.Clear(Color(16,22,30));
+                configure(g);
+                spectrumPlot({g},side);
+                if (!focused) spectrumPlot({g},1-side);
+                g.ResetTransform();
+                g.DrawImage(layer.get(),0,0,w,h);
+                g.ScaleTransform(sx(),sy());
+                responseProbe({g});
+                plotDirty=false;
+            } else {
+                // The plot is unchanged. Restore just the opaque regions
+                // behind needles, LEDs and the lower knob row.
+                auto restore=[&](int left,int top,int right,int bottom) {
+                    int x=std::clamp(int(left*sx()),0,w);
+                    int stop=std::clamp(int(std::ceil(right*sx())),x,w);
+                    int end=std::min(h,int(std::ceil(bottom*sy())));
+                    for (int y=std::max(0,int(top*sy()));y<end;++y) {
+                        size_t start=size_t(y)*w+x;
+                        std::copy_n(layerPixels.data()+start,stop-x,framePixels.data()+start);
+                    }
+                };
+                restore(200,3,521,69);
+                restore(1072,79,1195,646+int(extraHeight));
+                restore(0,472+int(extraHeight),width,height+int(std::ceil(extraHeight)));
+                configure(g);
+            }
             meters({g});
         }
-        Graphics target(dc);
-        target.DrawImage(&bmp,0,0,w,h);
+        BITMAPINFO info{};
+        auto& header=info.bmiHeader;
+        header.biSize=sizeof(header);
+        header.biWidth=w;
+        header.biHeight=-h;
+        header.biPlanes=1;
+        header.biBitCount=32;
+        SetDIBitsToDevice(dc,0,0,w,h,0,0,0,h,framePixels.data(),&info,DIB_RGB_COLORS);
     }
 
+    std::vector<unsigned> layerPixels,framePixels;
     std::unique_ptr<Bitmap> layer;
-    bool dirty=true, zero=false;
+    bool dirty=true,plotDirty=true,tipDirty=false,zero=false;
+    double lastPoll=-1,lastSpectrum=-1,lastCompression=0;
+    int lastMode=-1;
+    std::vector<Knob> knobs;
     IPtr<Controller> controller;
     HMODULE instance=nullptr;
     HWND window=nullptr;
