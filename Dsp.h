@@ -1,6 +1,7 @@
 #pragma once
 #include "Params.h"
 #include "DriveModels.h"
+#include "LevelMeter.h"
 #include <initializer_list>
 
 namespace dundastrip {
@@ -498,7 +499,7 @@ private:
     Values previous{};
     double previousRate=0;
 };
-struct Peaks { double input=0, output=0, reduction=0, compression=0, saturation=0, openness=0; };
+struct Peaks { double reduction=0, compression=0, saturation=0, openness=0; };
 
 struct NoiseGate {
     FilterState hp[2]{}, lp[2]{};
@@ -975,8 +976,11 @@ public:
     explicit Engine(bool zero=false):zeroLatency(zero) {}
     double inputScale() const { return current.s.dry?1:current.s.in; }
     Peaks peaks;
+    LevelMeter inputMeter,outputMeter;
     void prepare(double sr)
     {
+        inputMeter.prepare(sr);
+        outputMeter.prepare(sr);
         rate=sr;
         smooth=1-std::exp(-8/(.005*rate));
         duration=std::max(80,int(rate*.012));
@@ -994,6 +998,8 @@ public:
     {
         offline=render && !zeroLatency;
         current={}; old={}; peaks={}; delay.fill({});
+        inputMeter.reset();
+        outputMeter.reset();
         now=target=processingValues(v);
         current.s.update(now,rate,offline);
         pos=fade=tick=0; moving=false; fresh=true;
@@ -1032,8 +1038,9 @@ public:
             delay[pos]=x;
             pos=(pos+1)%latency;
         }
-        for (int c=0;c<channels;++c)
-            peaks.input=std::max(peaks.input,std::abs(x[c]*inputScale()));
+        const int right=channels==2?1:0;
+        const double scale=inputScale();
+        inputMeter.push(x[0]*scale,x[right]*scale);
         Pair y=current.s.dry?dry:current.run(x,channels,fir,peaks,zeroLatency);
         if (fade) {
             Peaks ignore;
@@ -1043,8 +1050,8 @@ public:
         }
         for (int c=0;c<channels;++c) {
             if (!std::isfinite(y[c])) { current.resetFilters(); y[c]=0; }
-            peaks.output=std::max(peaks.output,std::abs(y[c]));
         }
+        outputMeter.push(y[0],y[right]);
         return y;
     }
 };

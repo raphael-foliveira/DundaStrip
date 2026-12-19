@@ -1,6 +1,7 @@
 // Load the actual x64 binary into a hidden window and exercise the native editor.
 #include "Params.h"
 #include "ReductionMeter.h"
+#include "Plugin.h"
 #include "public.sdk/source/vst/hosting/hostclasses.h"
 #include "public.sdk/source/vst/hosting/parameterchanges.h"
 #include "public.sdk/source/common/memorystream.h"
@@ -70,6 +71,22 @@ int wmain(int argc,wchar_t** argv)
         require(meter.position>struck,"needle returns more slowly than it rises");
         for (int i=27;i<=55;++i) meter.update(0,i*.04);
         require(meter.position==0 && !meter.update(0,2.4),"needle comes to rest");
+    }
+    {
+        MeterPort port;
+        port.publish({.125,.75,.5});
+        port.publish({.5,.25,.375});
+        const auto levels=port.consume();
+        require(levels.left==.5 && levels.right==.75 && levels.vu==.375,
+                "per-channel maxima and most recent VU");
+        const auto empty=port.consume();
+        require(empty.left==0 && empty.right==0 && empty.vu<0,"meter poll consumes peaks");
+        PeakDisplay led;
+        led.update(1.2,0);
+        led.update(0,.79);
+        require(led.held>0 && led.level<0,"overload holds while bar falls");
+        led.update(0,.81);
+        require(led.held<0,"overload clears after 800 ms");
     }
     auto lib=LoadLibraryW(argv[1]);
     require(lib,"load module");
@@ -192,11 +209,11 @@ int wmain(int argc,wchar_t** argv)
             normalized==1.,"host infinity readout");
     require(ctl->getParameterCount()==parameterCount,"count");
     auto view=ctl->createView(ViewType::kEditor);
-    HWND parent=CreateWindowExW(0,L"STATIC",L"Host",WS_POPUP,0,0,1080,814,nullptr,nullptr,nullptr,nullptr);
+    HWND parent=CreateWindowExW(0,L"STATIC",L"Host",WS_POPUP,0,0,1208,814,nullptr,nullptr,nullptr,nullptr);
     require(parent && view && view->attached(parent,kPlatformTypeHWND)==kResultOk,"attach");
     auto child=GetWindow(parent,GW_CHILD);
     require(child,"child");
-    auto render=[&](const wchar_t* path=nullptr,bool inspectGraph=false){
+    auto render=[&](const wchar_t* path=nullptr,bool inspectGraph=false,bool inspectMeters=false){
         RECT rc{};
         GetClientRect(child,&rc);
         Gdiplus::Bitmap image(rc.right,rc.bottom,PixelFormat32bppRGB);
@@ -211,8 +228,7 @@ int wmain(int argc,wchar_t** argv)
             require(image.Save(path,&png)==Gdiplus::Ok,"save preview");
         }
         unsigned long long hash=0;
-        if (inspectGraph) {
-            Gdiplus::Rect area(70,220,958,336);
+        auto hashArea=[&](Gdiplus::Rect area) {
             Gdiplus::BitmapData data{};
             require(image.LockBits(&area,Gdiplus::ImageLockModeRead,PixelFormat32bppRGB,&data)==Gdiplus::Ok,"graph pixels");
             for (int y=0;y<area.Height;++y) {
@@ -220,6 +236,17 @@ int wmain(int argc,wchar_t** argv)
                 for (int x=0;x<area.Width;++x) hash=hash*16777619ULL^(pixels[x]&0xffffff);
             }
             image.UnlockBits(&data);
+        };
+        if(inspectGraph) hashArea({70,220,958,336});
+        if(inspectMeters) {
+            hashArea({202,5,317,63});
+            hashArea({1073,80,120,697});
+            for(int x:{1089,1105,1161,1177}) {
+                Gdiplus::Color lit,dark;
+                image.GetPixel(x,409,&lit);  // -24 dBFS
+                image.GetPixel(x,297,&dark); // -12 dBFS
+                require(lit.GetR()>150 && dark.GetR()<100,"-18 dBFS tone on all four peak bars");
+            }
         }
         return hash;
     };
@@ -756,7 +783,7 @@ int wmain(int argc,wchar_t** argv)
                 double signal=low*1.3+noise*.035;
                 for(int n=1;n<18;++n)
                     signal+=.36*std::sin(6.2831853*n*112.5*t)/n;
-                l[i]=float(signal); r[i]=float(signal*.8);
+                l[i]=float(signal*.31); r[i]=float(signal*.21);
             }
             require(audio->process(process)==kResultOk,"process audio");
             if (k%4==3) SendMessageW(child,WM_TIMER,1,0);
@@ -890,11 +917,44 @@ int wmain(int argc,wchar_t** argv)
     }
     ctl->setComponentHandler(nullptr);
     view->setFrame(nullptr);
-    ViewRect box(0,0,880,420);
+    // Reset display holds for each bus layout. Compare both moving needles
+    // and the four LED columns from the actual VST3 editor.
+    load(defaults);
+    process.inputParameterChanges=nullptr;
+    setup.processMode=process.processMode=kRealtime;
+    auto referenceTone=[&](int channels,bool invert=false) {
+        require(view->removed()==kResultOk,"detach for bus change");
+        SpeakerArrangement bus=channels==1?SpeakerArr::kMono:SpeakerArr::kStereo;
+        require(audio->setBusArrangements(&bus,1,&bus,1)==kResultTrue &&
+                audio->setupProcessing(setup)==kResultOk && component->setActive(true)==kResultOk &&
+                audio->setProcessing(true)==kResultOk,"meter bus setup");
+        require(view->attached(parent,kPlatformTypeHWND)==kResultOk,"attach meter view");
+        child=GetWindow(parent,GW_CHILD);
+        ib.numChannels=ob.numChannels=channels;
+        in[1]=channels==1?nullptr:r;
+        out[1]=channels==1?nullptr:orr;
+        for(int block=0;block<64;++block) {
+            for(int i=0;i<512;++i) {
+                l[i]=float(std::pow(10.,-.9)*std::sin(6.283185307179586*(block*512+i)/48.));
+                if(channels==2) r[i]=invert?-l[i]:l[i];
+            }
+            ib.silenceFlags=ob.silenceFlags=0;
+            require(audio->process(process)==kResultOk,"process reference tone");
+        }
+        SendMessageW(child,WM_TIMER,1,0);
+        auto result=render(argc>24 && channels==1?argv[24]:nullptr,false,true);
+        audio->setProcessing(false);
+        component->setActive(false);
+        return result;
+    };
+    const auto mono=referenceTone(1);
+    require(referenceTone(2)==mono && referenceTone(2,true)==mono,"mono, dual mono and opposite polarity meters agree");
+    ViewRect box(0,0,1080,814);
     require(view->checkSizeConstraint(&box)==kResultTrue && view->onSize(&box)==kResultOk,"resize");
     render(argc>7?argv[7]:nullptr);
     ViewRect minimum(0,0,810,500);
     require(view->checkSizeConstraint(&minimum)==kResultTrue && view->onSize(&minimum)==kResultOk,"minimum width");
+    require(minimum.getWidth()==906 && minimum.getHeight()==512,"minimum size includes shared meter scale");
     render(argc>22?argv[22]:nullptr);
     require(view->removed()==kResultOk,"detach");
     view->release();

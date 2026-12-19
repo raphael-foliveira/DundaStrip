@@ -518,8 +518,41 @@ void zeroLatencyTests() {
     }
 }
 
+void testLevelMeters()
+{
+    for (int sr:{32000,44100,48000,96000,192000}) {
+        LevelMeter meter;
+        meter.prepare(sr);
+        for (int i=0;i<sr;++i) {
+            if (i%127==0) meter.beginBlock();
+            const double x=gain(-18)*std::sin(2*pi*1000*i/sr);
+            meter.push(x,-x);
+            if (i==3*sr/10) check(std::abs(meter.reading.vu-.99)<.005,"VU rise time");
+        }
+        check(std::abs(meter.reading.vu-1)<.004,"0 VU with antiphase stereo");
+        meter.beginBlock();
+        check(meter.reading.left==0 && meter.reading.right==0,"clear block peaks");
+        for (int i=0;i<sr;++i) meter.push(0,0);
+        check(meter.reading.vu<1.e-7,"VU release");
+    }
+    Engine e(true);
+    auto v=defaults;
+    v[inputGain]=specs[inputGain].norm(6);
+    v[output]=specs[output].norm(-3);
+    e.prepare(48000);
+    e.reset(v);
+    e.process({.2,-.1},2);
+    auto in=e.inputMeter.reading, out=e.outputMeter.reading;
+    check(std::abs(in.left-.2*gain(6))<1.e-10 && in.left==in.right*2,"stereo after input trim");
+    check(std::abs(out.left-.2*gain(3))<1.e-10 && out.left==out.right*2,"stereo after output trim");
+    e.reset(defaults);
+    e.process({.4,1},1);
+    check(e.inputMeter.reading.left==.4 && e.inputMeter.reading.right==.4 &&
+          e.outputMeter.reading.left==.4 && e.outputMeter.reading.right==.4,"mono mirrors active channel");
+}
 int main()
 {
+    testLevelMeters();
     zeroLatencyTests();
     testCachedSettings(check);
     testIdleFir(check);
@@ -570,7 +603,7 @@ int main()
         e.reset(v);
         for (int i=0;i<=latency;++i)
             check(e.process({.5,-.25},2)==(i<latency?Pair{}:Pair{-.5,.25}),"polarity");
-        check(e.peaks.input==.5,"inverted input metering");
+        check(e.inputMeter.reading.left==.5 && e.inputMeter.reading.right==.25,"inverted input metering");
         v[polarity]=0;
         e.reset(v);
         for (int i=0;i<200;++i) {

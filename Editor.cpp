@@ -18,7 +18,7 @@ namespace dundastrip {
 namespace {
 
 
-constexpr int width=1080, height=682;
+constexpr int width=1208, height=682;
 constexpr float defaultBottom=424;
 constexpr int defaultExtra=132, maxExtra=320;
 constexpr wchar_t windowClass[]=L"DundaStripEditor_6CD9C06C";
@@ -194,7 +194,7 @@ public:
     tresult PLUGIN_API checkSizeConstraint(ViewRect* size) override
     {
         if (!size) return kInvalidArgument;
-        int w=std::clamp(int(size->getWidth()),810,2160);
+        int w=std::clamp(int(size->getWidth()),906,2416);
         size->right=size->left+w;
         auto scaled=[w](int h){ return int(std::round(w*double(h)/width)); };
         size->bottom=size->top+std::clamp(int(size->getHeight()),scaled(height),scaled(height+maxExtra));
@@ -806,37 +806,115 @@ private:
         invalidate();
     }
 
-    struct MeterScale {
-        float x, width;
-        int low, high, step;
-        float position(double value) const {
-            return x+width*float(std::clamp((value-low)/(high-low),0.,1.));
+    struct StageDisplay {
+        PeakDisplay left,right;
+        double vu=0,lastAudio=-1;
+        bool update(const Levels& levels,double now) {
+            const double previous=vu;
+            if(levels.vu>=0) {
+                vu=levels.vu;
+                lastAudio=now;
+            } else if(now-lastAudio>.09) {
+                // Hosts can stop sending blocks altogether when transport stops.
+                vu=vu<.001?0:vu*.6;
+            }
+            bool redraw=left.update(levels.left,now);
+            redraw|=right.update(levels.right,now);
+            return redraw || std::abs(previous-vu)>.00001;
         }
+        bool over() const { return left.held>0 || right.held>0; }
     };
-    static constexpr MeterScale ioScale{245,264,-60,6,3};
-    static constexpr float inY=17, outY=36;
-
-    // Cache the labels and ticks with the controls. Tick marks, bar segments
-    // and held peaks share the same dB-to-pixel mapping.
-    void ruler(Art a,const MeterScale& scale,float y) {
-        a.text(L"dBFS",scale.x-40,y+9,32,18,10.5f,dim,true,false);
-        for (int db=scale.low;db<=scale.high;db+=scale.step) {
-            const float x=scale.position(db);
-            const bool label=db%(db<-24?12:6)==0;
-            const Color ink=db==0?white:dim;
-            a.line(x,y+7,x,y+(label?11:9),label?ink:muted);
-            if (!label) continue;
-            Str sign=db<0?L"−":db>0?L"+":L"";
-            a.text(sign+std::to_wstring(std::abs(db)),x-16,y+9,32,18,10.5f,ink,true);
+    static constexpr float railMid=1133, barTop=125;
+    float pitch() const { return (483+extraHeight)/66; }
+    static float railX(int stage) { return railMid+(stage?36:-36); }
+    static float vuX(int stage) { return 280+161*stage; }
+    static float vuAngle(double position) {
+        return float(-30+60*std::clamp(position/LevelMeter::fullScale,0.,1.));
+    }
+    void vuFace(Art a,int stage) {
+        const float cx=vuX(stage);
+        a.box(cx-78,5,156,63,Color(8,11,17),Color(62,71,80),11);
+        GraphicsPath face;
+        roundedPath(face,cx-75,8,150,57,7);
+        LinearGradientBrush paper(PointF(cx,8),PointF(cx,65),Color(248,227,186),Color(230,194,138));
+        a.g.FillPath(&paper,&face);
+        LinearGradientBrush inset(PointF(cx,7),PointF(cx,16),Color(105,55,33,12),Color(0,55,33,12));
+        a.g.FillRectangle(&inset,cx-74,8.f,148.f,8.f);
+        const Color ink(56,46,37),red(167,49,36);
+        const float zeroAngle=vuAngle(1);
+        RectF arc(cx-124,25,248,248);
+        Pen normal(ink,1.2f),hot(red,2.6f);
+        a.g.DrawArc(&normal,arc,240.f,30+zeroAngle);
+        a.g.DrawArc(&hot,arc,270+zeroAngle,30-zeroAngle);
+        for(int db:{-20,-15,-10,-7,-5,-4,-3,-2,-1,0,1,2,3}) {
+            const bool major=db==-20 || db==-10 || db==-5 || db==-3 || db>=0;
+            const float angle=vuAngle(gain(db))*float(pi/180);
+            const float s=std::sin(angle),c=std::cos(angle),r=major?118.f:121.f;
+            const auto color=db>=0?red:ink;
+            a.line(cx+124*s,149-124*c,cx+r*s,149-r*c,color,major?1.3f:1.f);
+            if(major) a.text((db==1?L"+":L"")+std::to_wstring(db),cx+132*s-10,149-132*c-7,20,14,9.5f,color,true);
+        }
+        a.text(stage?L"OUT   VU":L"IN   VU",cx-29,42,58,17,10.7f,ink,true);
+        for(int sign:{-1,1}) a.line(cx+29*sign,50,cx+39*sign,50,fade(ink,100));
+    }
+    void railFace(Art a) {
+        const float floor=608+extraHeight,step=pitch();
+        a.box(1073,80,120,565+extraHeight,Color(18,24,32),Color(55,65,76),16);
+        a.box(1076,83,114,559+extraHeight,Color(12,15,19),Color(5,7,10),12);
+        for(int stage:{0,1}) {
+            const float x=railX(stage);
+            a.text(stage?L"OUT":L"IN",x-17,88,34,20,12,white,true);
+            for(int ch:{0,1}) {
+                const float u=x+(ch?2:-14);
+                a.text(ch?L"R":L"L",u-2,floor+3,16,16,10,dim,true);
+                for(int i=0;i<66;++i) {
+                    SolidBrush off(i<48?Color(43,26,27):i<60?Color(52,32,28):Color(54,22,28));
+                    a.g.FillRectangle(&off,u,barTop+(65-i)*step+1,12.f,step-2);
+                }
+            }
+        }
+        a.text(L"dBFS",railMid-20,floor+13,40,20,10,dim,true);
+        for(int db=-60;db<=6;db+=3) {
+            const float y=barTop+(6-db)*step;
+            const bool major=db%6==0;
+            const Color ink=db>=0?Color(255,144,121):db>=-12?Color(239,199,131):Color(174,184,193);
+            for(int sign:{-1,1})
+                a.line(railMid+20*sign,y,railMid+(major?15:18)*sign,y,major?ink:muted);
+            if(major) {
+                Str sign=db<0?L"−":db>0?L"+":L"";
+                a.text(sign+std::to_wstring(std::abs(db)),railMid-15,y-9,30,18,11,ink,true);
+            }
         }
     }
-    void meter(Art a,const MeterScale& scale,float y,double value,Color color) {
-        const float end=scale.position(value);
-        SolidBrush track(Color(49,61,76)), fill(color);
-        for (int db=scale.low;db<scale.high;db+=scale.step) {
-            float x=scale.position(db), stop=scale.position(db+scale.step)-1;
-            a.g.FillRectangle(&track,x,y-3,stop-x,6.f);
-            if (end>x) a.g.FillRectangle(&fill,x,y-3,std::min(end,stop)-x,6.f);
+    void stageMeters(Art a,int stage,const StageDisplay& m) {
+        const float cx=vuX(stage),x=railX(stage),step=pitch();
+        const float angle=vuAngle(m.vu)*float(pi/180);
+        const float end=cx+85*std::tan(angle),tip=cx+125*std::sin(angle),y=149-125*std::cos(angle);
+        a.line(end+1.6f,64,tip+1.6f,y+1,Color(80,50,33,14),2.3f);
+        a.line(end,64,tip,y,Color(43,33,30),1.65f);
+        auto lamp=[&](float u,float v) {
+            if(m.over()) a.dot(u,v,5,Color(60,255,67,51),Color(35,255,67,51));
+            a.dot(u,v,2.8f,m.over()?Color(255,70,54):Color(48,35,38),
+                  m.over()?Color(255,184,149):Color(70,45,43));
+        };
+        lamp(cx+63,18);
+        lamp(x+(stage?-19:19),98);
+        SolidBrush ember(Color(225,89,63)),warm(Color(244,133,90)),hot(Color(255,69,67));
+        SolidBrush shine(Color(75,255,242,199));
+        auto segments=[](double db) { return int(std::ceil(std::clamp(db+60.,0.,66.))); };
+        for(int ch:{0,1}) {
+            const auto& p=ch?m.right:m.left;
+            const float u=x+(ch?2:-14);
+            const int count=segments(p.level);
+            for(int i=0;i<count;++i) {
+                const float top=barTop+(65-i)*step+1;
+                a.g.FillRectangle(i<48?&ember:i<60?&warm:&hot,u,top,12.f,step-2);
+                a.g.FillRectangle(&shine,u,top,12.f,.9f);
+            }
+            if(p.held>-60 && p.held>=p.level) {
+                SolidBrush mark(p.held>0?Color(255,122,96):Color(255,221,176));
+                a.g.FillRectangle(&mark,u,barTop+(66-segments(p.held))*step+1,12.f,2.6f);
+            }
         }
     }
     // Keep the scale in the cached controls layer. The moving needle and
@@ -892,15 +970,8 @@ private:
         a.line(x,540+y,tip.X,tip.Y+y,Color(37,31,29),1.8f);
     }
     void meters(Art a) {
-        auto peak=[&](const PeakDisplay& display,float y) {
-            meter(a,ioScale,y,display.level,display.held>0?salmon:mint);
-            if (display.held>ioScale.low && display.held>=display.level) {
-                float x=ioScale.position(display.held);
-                a.line(x,y-4,x,y+4,display.held>0?salmon:white,1.6f);
-            }
-        };
-        peak(inMeter,inY);
-        peak(outMeter,outY);
+        stageMeters(a,0,inMeter);
+        stageMeters(a,1,outMeter);
         grNeedle(a);
         auto light=[&](float x,Color led,bool active) {
             float y=497+extraHeight;
@@ -918,6 +989,23 @@ private:
             light(i?1039:566,led,db>0 && v[i?clipOn:driveOn]>=.5 && v[bypass]<.5);
         }
     }
+    void keyFace(Art a,float x,float y,float w,float h,bool active) {
+        a.box(x,y,w,h,Color(7,9,12),Color(5,7,10),8);
+        GraphicsPath face;
+        roundedPath(face,x+1,y+1,w-2,h-2,6);
+        LinearGradientBrush fill(PointF(x,y),PointF(x,y+h),
+            active?Color(85,65,45):Color(54,60,70),
+            active?Color(49,39,32):Color(32,38,46));
+        a.g.FillPath(&fill,&face);
+        Pen edge(active?Color(154,108,60):Color(65,73,85));
+        a.g.DrawPath(&edge,&face);
+        a.line(x+4,y+2,x+w-4,y+2,active?Color(144,102,61):Color(88,94,101));
+        a.line(x+4,y+h-2,x+w-4,y+h-2,active?Color(154,108,60):Color(21,23,27));
+        if(active) a.line(x+w*.36f,y+h-3,x+w*.64f,y+h-3,Color(231,163,88),1.6f);
+    }
+    Color keyText(bool active) const {
+        return active?Color(255,214,156):Color(205,210,219);
+    }
     void header(Art a) {
         for (int i=0;i<3;++i) {
             float y=28.f+i*8;
@@ -927,9 +1015,9 @@ private:
         }
         a.text(L"DundaStrip",65,7,140,33,23,white,true,false);
         a.text(L"D U N D A S   D S P",68,37,132,20,10,dim,true,false);
-        a.text(L"IN",ioScale.x-40,inY-10,34,20,11,dim,true,false);
-        a.text(L"OUT",ioScale.x-40,outY-10,34,20,11,dim,true,false);
-        ruler(a,ioScale,outY);
+        vuFace(a,0);
+        vuFace(a,1);
+        railFace(a);
         a.text(L"DRIVE / CLIP OVERSAMPLING",529,6,190,20,10.5f,zero?muted:dim,true);
         for (int i=0;i<2;++i) {
             int id=i?renderOS:liveOS;
@@ -952,8 +1040,8 @@ private:
             for (int i=0;i<3;++i) {
                 float x=867+45*i;
                 bool chosen=scope==i;
-                a.box(x,29,40,31,chosen?fade(ice,33):panel,chosen?fade(ice,120):edge,10);
-                a.text(sources[i],x,29,40,31,12.5f,chosen?ice:dim,true);
+                keyFace(a,x,29,40,31,chosen);
+                a.text(sources[i],x,29,40,31,12.5f,keyText(chosen),true);
                 zone(Scope,i,x,29,40,31);
             }
         }
@@ -1025,7 +1113,6 @@ private:
     }
 
     void modelButtons(Art a,int stage,float x) {
-        Color c=stage?lilac:mint;
         if (v[eqModeA+stage]>=.5) {
             a.box(x-98,159,82,32,field,edge,8);
             a.text(inspect[stage]?L"Knobs":L"Curve",x-98,159,82,32,12.5f,white,true);
@@ -1033,8 +1120,8 @@ private:
         }
         for (int i=0;i<2;++i,x+=89) {
             bool active=(v[eqModeA+stage]>=.5)==bool(i);
-            a.box(x,159,87,32,active?fade(c,26):back,active?fade(c,185):edge,8);
-            a.text(i?L"Console":L"Graphic",x,159,87,32,12.5f,active?c:dim,true);
+            keyFace(a,x,159,87,32,active);
+            a.text(i?L"Console":L"Graphic",x,159,87,32,12.5f,keyText(active),true);
             zone(Select,eqModeA+stage,x,159,87,32,i);
         }
     }
@@ -1145,11 +1232,10 @@ private:
             a.g.DrawPath(&pen,&path);
         }
     }
-    void bellButton(Art a,int id,float cx,float cy,Color c) {
+    void bellButton(Art a,int id,float cx,float cy) {
         const bool bell=v[id]>=.5;
-        a.box(cx-38,cy-15,76,30,bell?fade(c,35):field,bell?c:edge,8);
-        a.dot(cx-21,cy,3.2f,bell?c:back,bell?c:muted);
-        a.text(L"Bell",cx-12,cy-15,41,30,12.5f,bell?c:dim,true);
+        keyFace(a,cx-38,cy-15,76,30,bell);
+        a.text(L"Bell",cx-20.5f,cy-15,41,30,12.5f,keyText(bell),true);
         zone(Toggle,id,cx-40,cy-17,80,34);
     }
     void consoleFields(Art a,int stage) {
@@ -1168,7 +1254,7 @@ private:
         for (int fieldId:{consoleGain,consoleHz,consoleShape}) {
             const int p=base+fieldId;
             if (specs[p].steps()) {
-                bellButton(a,p,x+65,y,c);
+                bellButton(a,p,x+65,y);
                 continue;
             }
             bool width=specs[p].consoleQ;
@@ -1335,26 +1421,71 @@ private:
             a.g.FillEllipse(&b,x-radius,y-radius,radius*2,radius*2);
         };
         const bool black=isConsoleParam(id) && ((id-consoleBands)/4)%4==0;
-        Color cap=black?Color(45,49,56):shade(tint,.84f);
-        a.dot(x,y+2,r*.89f,Color(8,11,15),Color(8,11,15));
-        disc(r*.9f,Color(101,110,121),Color(9,12,16));
-        disc(r*.85f,Color(39,44,53),Color(11,15,21));
-        const int ribs=r>=27?36:24;
-        for (int j=0;j<ribs;j++)
-            spoke(j*360.f/ribs+angle,r*.69f,r*.83f,Color(72,79,89),r*.042f);
-        disc(r*.715f,shade(cap,1.42f),shade(cap,.44f));
-        disc(r*.635f,shade(cap,1.12f),shade(cap,.78f));
-        float lineWidth=std::max(2.3f,r*.094f);
-        spoke(angle,.15f*r,.83f*r,Color(125,0,0,0),lineWidth+1.9f);
-        spoke(angle,.15f*r,.83f*r,white,lineWidth);
-        Pen base(Color(62,74,89),1.5f), arc(tint,2.1f);
-        RectF ring(x-r,y-r,2*r,2*r);
-        a.g.DrawArc(&base,ring,135,270);
-        if (std::abs(angle-start)>.1f) a.g.DrawArc(&arc,ring,135+start,angle-start);
-        if (id==fetRatio) {
+        const bool console=isConsoleParam(id);
+        const Color ink(11,12,14), ivory(255,240,203), porcelain(255,250,232);
+        auto mixColor=[](Color a,Color b,float t) {
+            auto lerp=[t](int p,int q){ return BYTE(p+(q-p)*t+.5f); };
+            return Color(lerp(a.GetR(),b.GetR()),lerp(a.GetG(),b.GetG()),lerp(a.GetB(),b.GetB()));
+        };
+        auto arc=[&](float f,float from,float to,Color c,float w) {
+            Pen p(c,w);
+            const float R=f*r;
+            p.SetLineCap(LineCapRound,LineCapRound,DashCapRound);
+            if (std::abs(to-from)>.1f)
+                a.g.DrawArc(&p,RectF(x-R,y-R,R*2,R*2),135.f+from,to-from);
+        };
+        auto slot=[&](float from,float to,float w,Color c) {
+            const float rad=(135+angle)*float(pi/180.);
+            const float X=cosf(rad)*r,Y=sinf(rad)*r;
+            Pen p(c,w);
+            a.g.DrawLine(&p,x+from*X,y+from*Y,x+to*X,y+to*Y);
+        };
+        const Color neutral(51,53,57);
+        const Color enamel=black?neutral:mixColor(tint,Color(115,82,42),.12f);
+        // Dark recess, then a raking highlight across the knurled skirt.
+        a.dot(x,y+r*.10f,r*.90f,Color(142,0,0,0),Color(61,0,0,0),r*.11f);
+        disc(r*.923f,ink,Color(62,64,65));
+        disc(r*.895f,Color(9,9,11),Color(3,4,6));
+        disc(r*.838f,Color(93,95,98),Color(22,23,25));
+        disc(r*.808f,Color(49,51,55),Color(10,11,13));
+        if(console) {
+            int count=r>=30?32:r>=24?26:20;
+            for(int j=0;j<count;j++) {
+                const float d=360.f*j/count+angle;
+                const float light=.5f+.5f*cosf((d-110)*float(pi/180.));
+                spoke(d,r*.675f,r*.807f,Color(185,0,0,0),r*.06f);
+                spoke(d+111.f/count,r*.696f,r*.806f,fade(porcelain,int(12+49*light)),r*.036f);
+            }
+
+            disc(.715f*r,shade(enamel,.33f),shade(enamel,.15f));
+            disc(.681f*r,mixColor(enamel,porcelain,.56f),shade(enamel,.41f));
+            disc(.606f*r,mixColor(enamel,porcelain,.11f),shade(enamel,.72f));
+            arc(.59f,73.f,143.f,fade(porcelain,58),.83f);
+            // One long ivory inlay, visually aligned with the outer scale.
+            slot(.095f,.875f,r*.168f,Color(153,8,8,9));
+            slot(.12f,.852f,r*.119f,porcelain);
+        } else {
+            disc(.764f*r,Color(113,115,117),Color(6,7,8));
+            disc(.727f*r,Color(55,57,59),Color(24,25,27));
+            arc(.655f,0.f,359.94f,fade(ink,110),.85f);
+            arc(.622f,130.f,308.f,fade(porcelain,16),.86f);
+            slot(.164f,.855f,.165f*r,ink);
+            slot(.19f,.84f,.11f*r,ivory);
+        }
+        if(id==fetRatio) {
             for (int i=0;i<=specs[id].steps();++i)
-                spoke(270.f*i/specs[id].steps(),r+1.5f,r+4.5f,i==specs[id].steps()?salmon:dim,1.5f);
-        } else if (!large) spoke(135,r+1,r+3,dim,1.35f);
+                spoke(270.f*i/specs[id].steps(),r+.8f,r+4.5f,i==specs[id].steps()?salmon:ivory,1.5f);
+        } else if(!large) {
+            if(console) for(int j=0;j<=12;j++) {
+                const bool key=j%6==0;
+                spoke(22.5f*j,r-.5f,r+(key?2.f:.37f),fade(ivory,key?210:107),key?1.22f:1.f);
+            }
+            else spoke(135,r+1.5f,r+3,ivory,1.1f);
+        }
+        if(!console) {
+            arc(.98f,0,270,Color(69,74,79),1.6f);
+            arc(.98f,start,angle,tint,r*.035f+1.32f);
+        }
     }
     static Color consoleColor(int n) {
         const Color colors[]={Color(217,224,235),Color(71,154,255),Color(50,213,145),Color(248,94,87)};
@@ -1408,7 +1539,7 @@ private:
                 bool switchable=k && outerBand(n);
                 if (!dual && !switchable) a.text(k?L"Q":L"FREQ",u-48,y-radius-20,96,14,10.5f,dim,true);
                 if (switchable) {
-                    bellButton(a,p,u,y,c);
+                    bellButton(a,p,u,y);
                 } else {
                     dial(a,u,y,radius,p,c);
                     if (specs[p].consoleQ) qMarks(a,u,y,radius,active?dim:muted);
@@ -1427,14 +1558,14 @@ private:
         a.text(readout(id),x-34,y+22,68,22,11.5f,tint,true);
         zone(Dial,id,x-27,y-50,54,94);
     }
-    void modes(Art a,int id,float x,float w,Color c,float y=612) {
+    void modes(Art a,int id,float x,float w,float y=612) {
         int count=specs[id].steps()+1;
         float cell=w/count;
         for (int i=0;i<count;++i) {
             bool chosen=plain(id,v[id])==i;
             float u=x+cell*i;
-            a.box(u,y,cell-3,24,chosen?fade(c,30):field,chosen?fade(c,120):field,7);
-            a.text(wide(specs[id].options[i]),u,y,cell-3,24,11.5f,chosen?c:dim,true);
+            keyFace(a,u,y,cell-3,24,chosen);
+            a.text(wide(specs[id].options[i]),u,y,cell-3,24,11.5f,keyText(chosen),true);
             zone(Select,id,u,y-1,cell,26,i);
         }
     }
@@ -1492,8 +1623,8 @@ private:
         knob(a,493,mix,L"Mix",gold);
         knob(a,548,makeup,L"Trim",gold);
         const bool emph=v[emphasisOn]>=.5;
-        a.box(415,612,40,24,emph?fade(gold,30):field,emph?fade(gold,120):edge,7);
-        a.text(L"Emph",415,612,40,24,11,emph?gold:dim,true);
+        keyFace(a,415,612,40,24,emph);
+        a.text(L"Emph",415,612,40,24,11,keyText(emph),true);
         zone(Toggle,emphasisOn,415,611,40,26);
         for (int id:{emphasisHz,emphasisGain}) {
             float x=id==emphasisHz?459:519, w=id==emphasisHz?56:53;
@@ -1504,7 +1635,7 @@ private:
         bool fet=v[compMode]>=.5;
         Color tint=fet?lilac:ice;
         group(586,336,L"Compressor",compOn,tint);
-        modes(a,compMode,595,110,tint,514);
+        modes(a,compMode,595,110,514);
         grFace(a);
         constexpr float rowY=594;
         if (fet) {
@@ -1520,7 +1651,7 @@ private:
             knob(a,891,compMakeup,L"Makeup",ice,rowY);
         }
         group(930,129,L"Clip",clipOn,salmon);
-        modes(a,shape,938,116,salmon);
+        modes(a,shape,938,116);
         knob(a,961,ceiling,L"Thresh",salmon);
         knob(a,1023,output,L"Output",salmon);
     }
@@ -1562,7 +1693,7 @@ private:
             else if (isPass(bandShape(v,band(side,selection[side]))))
                 tip=L"Drag horizontally for cutoff    ·    Drag vertically or scroll for resonance    ·    Q 0.707 gives a smooth Butterworth roll-off";
             a.text(tip,20,650,922,24,11.7f,dim,false,false);
-            a.text(L"DundaStrip   0.8.2",945,650,116,24,11,muted,true);
+            a.text(L"DundaStrip   0.9.0",1073,650,120,24,11,muted,true);
         }
         a.g.Restore(previous);
     }
@@ -1622,7 +1753,7 @@ private:
     float probeX=-1;
     Settings curveSettings{};
     int consoleSelection[2]{};
-    PeakDisplay inMeter,outMeter;
+    StageDisplay inMeter,outMeter;
     ReductionMeter needle;
     double rate=48000;
     Values v{};

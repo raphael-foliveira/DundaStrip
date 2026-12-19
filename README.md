@@ -45,7 +45,7 @@ Use EQ A and EQ B for broader tone shaping. For example, cut a boxy resonance be
 - Input gain and the final clipper keep their positions. The knob in the Input tile spans ±24 dB. The **Ø** button beside it inverts the polarity of both input channels. The fixed output trim stays active when the clipper alone is off. The top-right power icon toggles the entire strip. Mint means active and amber means bypassed.
 - High-pass and low-pass move independently. The number above each knob selects 6, 12, 18 or 24 dB/octave. Each Butterworth filter has a −3 dB corner. Dotted blue shows the combined cut response even if the filters occupy different positions.
 - New instances have both EQs flat and the final hard clipper at 0 dBFS. The high-pass starts at 20 Hz and the low-pass at 22 kHz. Both filters, Gate, Drive, and Comp start off. Input and output trims start at unity. At low sample rates the actual filter corner is capped at 47% of the sample rate.
-- IN and OUT show sample peaks in dBFS after the respective trims. The compressor GR meter shows attenuation in dB. Positive output trim can exceed the clip threshold. This is a sample clipper, with no true-peak guarantee.
+- Compare the **IN** and **OUT** needles for average level, then check the LED columns for sample peaks. Both meter pairs read after the respective trims. Positive output trim can exceed the clip threshold. This is a sample clipper, with no true-peak guarantee.
 
 ## Console EQ
 
@@ -97,7 +97,7 @@ At 12, 18 or 24 dB/octave, drag the point up or down to adjust resonance (Q 0.25
 
 | Gesture | Result |
 | --- | --- |
-| Drag the grip centered beneath the graph | Change the graph height in a resizable host. Double-click the grip to restore the tall default. The editor opens at 1080 × 814 and keeps the lower controls visible |
+| Drag the grip centered beneath the graph | Change the graph height in a resizable host. Double-click the grip to restore the tall default. The editor opens at 1208 × 814 and keeps the lower controls visible |
 | Drag a point | Frequency horizontally, gain vertically. High-pass and low-pass use vertical movement for Q |
 | Press or release Ctrl during a drag | On bells and shelves, hold Ctrl for vertical Q changes, release it for gain. Frequency remains horizontal and the mouse can stay down |
 | Wheel on a point / Ctrl-wheel | Q / gain. Both adjust Q on high-pass and low-pass bands |
@@ -113,7 +113,13 @@ At 12, 18 or 24 dB/octave, drag the point up or down to adjust resonance (Q 0.25
 
 ## Analyzer and metering
 
-**IN** and **OUT** share a scale from −60 to +6 dBFS. Each segment spans 3 dB. A thin marker holds each peak for 0.8 seconds, and the bar turns red when the held peak exceeds 0 dBFS. The compressor’s **GR** scale runs from 0 to 18 dB of reduction, with one segment per dB and labels every 3 dB.
+The **IN** and **OUT** needles in the header follow the average level. A steady sine wave peaking at −18 dBFS reads 0 VU. The meters average the absolute signal levels of the two channels, so opposite polarities cannot cancel. Each needle takes about 300 ms to reach 99% of a steady reading.
+
+For level matching, loop a representative passage and adjust Output until both needles swing through a similar range. Check the result by ear with bypass. The VUs are a guide to average level, not a measurement of perceived loudness.
+
+The **Ember** LEDs on the right show stereo sample peaks against one shared scale from −60 to +6 dBFS. Each segment spans 1 dB. A thin marker holds each channel's peak for 0.8 seconds. The red lights beside the corresponding needle and LED pair indicate a sample above 0 dBFS on either channel. In mono, both columns show the same channel and the VU calibration stays the same.
+
+The compressor’s **GR** needle measures gain reduction in dB. It rests on the right at 0 and swings left toward 20 as compression increases.
 
 **Analyzer** shows the stereo spectrum under the EQ curves. **In** reads the signal after input gain. **Out** reads the final output after trim and is selected when the editor opens. **Off** hides the spectrum and stops analysis. The display uses an 8192-sample Hann window and combines left and right power so opposite polarities remain visible. The blue fill spans −96 to 0 dBFS from bottom to top. The numbered vertical axis on the left refers to EQ gain.
 
@@ -157,6 +163,8 @@ Turn on the compressor with its power button, then choose **Clean** or **FET**. 
 - Mono and stereo, 32-bit and 64-bit sample buffers are supported. The host saves routing and effect parameters. The editor is resizable in hosts supporting VST3 resizing.
 
 ## Updating
+
+Version 0.9.0 adds twin VUs, paired stereo peak meters, colored Console EQ caps, graphite knobs and smoked amber mode buttons. The plug-in ID, parameter mapping and saved state format carry over from 0.8.2.
 
 Version 0.8.1 combines tracking and mixing in **DundaStrip**. Projects using the original DundaStrip open with Zero Latency off. If you used the separate **DundaStrip Zero Latency** entry from v0.8.0, keep a copy of that version to reopen those sessions. It used a different plug-in ID. Back up your projects before saving with 0.8.1 because earlier builds cannot read the new state format.
 

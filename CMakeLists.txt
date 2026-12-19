@@ -4,7 +4,7 @@ cmake_minimum_required(VERSION 3.25)
 if(NOT DEFINED CMAKE_MSVC_DEBUG_INFORMATION_FORMAT)
     set(CMAKE_MSVC_DEBUG_INFORMATION_FORMAT Embedded)
 endif()
-project(DundaStrip VERSION 0.8.2 LANGUAGES C CXX)
+project(DundaStrip VERSION 0.9.0 LANGUAGES C CXX)
 
 
 
@@ -21,7 +21,7 @@ list(APPEND CMAKE_MODULE_PATH "${VST3_SDK_PATH}/cmake/modules")
 set(public_sdk_SOURCE_DIR "${VST3_SDK_PATH}/public.sdk")
 include(SMTG_AddVST3Library)
 
-smtg_add_vst3plugin(DundaStrip Plugin.cpp Editor.cpp Dsp.h DriveModels.h Plugin.h Params.h Analyzer.h ReductionMeter.h)
+smtg_add_vst3plugin(DundaStrip Plugin.cpp Editor.cpp Dsp.h DriveModels.h Plugin.h Params.h Analyzer.h LevelMeter.h ReductionMeter.h)
 get_property(dundastrip_multi_config GLOBAL PROPERTY GENERATOR_IS_MULTI_CONFIG)
 if(SMTG_CREATE_BUNDLE_FOR_WINDOWS AND NOT dundastrip_multi_config)
     # The SDK sets the bundle's binary directory only for multi-config generators.

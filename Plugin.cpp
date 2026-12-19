@@ -140,8 +140,13 @@ public:
                         attributes->setFloat("Drive",drivePeak.exchange(0,std::memory_order_relaxed));
                         attributes->setFloat("Gate",gatePeak.exchange(0,std::memory_order_relaxed));
                         attributes->setFloat("Comp", compPeak.exchange(0, std::memory_order_relaxed));
-                        attributes->setFloat("Input", inputPeak.exchange(0, std::memory_order_relaxed));
-                        attributes->setFloat("Output", outputPeak.exchange(0, std::memory_order_relaxed));
+                        const auto in=inputMeter.consume(),out=outputMeter.consume();
+                        attributes->setFloat("InputL",in.left);
+                        attributes->setFloat("InputR",in.right);
+                        attributes->setFloat("InputVU",in.vu);
+                        attributes->setFloat("OutputL",out.left);
+                        attributes->setFloat("OutputR",out.right);
+                        attributes->setFloat("OutputVU",out.vu);
                         Spectrum bins{};
                         const double rate=analysisRate.load(std::memory_order_relaxed);
                         attributes->setFloat("Rate",rate);
@@ -183,8 +188,8 @@ public:
         gatePeak.store(0,std::memory_order_relaxed);
         compPeak.store(0, std::memory_order_relaxed);
         peakReduction.store(0.0f, std::memory_order_relaxed);
-        inputPeak.store(0, std::memory_order_relaxed);
-        outputPeak.store(0, std::memory_order_relaxed);
+        inputMeter.consume();
+        outputMeter.consume();
         if (processing)
             engine.reset(snapshot(),processSetup.processMode==kOffline);
         return kResultOk;
@@ -305,6 +310,8 @@ private:
         const auto csr=_mm_getcsr();
         _mm_setcsr(csr | 0x8040); // Flush denormals just for this block.
         engine.peaks={};
+        engine.inputMeter.beginBlock();
+        engine.outputMeter.beginBlock();
         const bool offline=data.processMode==kOffline || processSetup.processMode==kOffline;
         // Only the processing thread touches the engine during playback.
         engine.setLatencyMode(zeroLatency.load(),values,offline);
@@ -332,17 +339,12 @@ private:
         analyzer.endBlock();
         _mm_setcsr(csr);
         // Collect maxima across all audio blocks between editor polls.
-        const auto publish = [](std::atomic<float>& slot, double value) {
-            auto pending = slot.load(std::memory_order_relaxed);
-            const auto peak = static_cast<float>(value);
-            while (peak > pending && !slot.compare_exchange_weak(pending, peak, std::memory_order_relaxed)) {}
-        };
-        publish(peakReduction,engine.peaks.reduction);
-        publish(drivePeak,engine.peaks.saturation);
-        publish(gatePeak,engine.peaks.openness);
-        publish(compPeak,engine.peaks.compression);
-        publish(inputPeak,engine.peaks.input);
-        publish(outputPeak,engine.peaks.output);
+        publishPeak(peakReduction,engine.peaks.reduction);
+        publishPeak(drivePeak,engine.peaks.saturation);
+        publishPeak(gatePeak,engine.peaks.openness);
+        publishPeak(compPeak,engine.peaks.compression);
+        inputMeter.publish(engine.inputMeter.reading);
+        outputMeter.publish(engine.outputMeter.reading);
         data.outputs[0].silenceFlags = outputSilence;
     }
 
@@ -366,7 +368,8 @@ private:
     std::atomic<double> analysisRate{48000};
     AtomicValues parameters;
     std::atomic<float> peakReduction {0.0f};
-    std::atomic<float> inputPeak {0}, outputPeak {0}, compPeak {0}, drivePeak {0}, gatePeak {0};
+    MeterPort inputMeter,outputMeter;
+    std::atomic<float> compPeak {0}, drivePeak {0}, gatePeak {0};
 };
 
 class ControlParameter final : public RangeParameter {
@@ -471,10 +474,12 @@ tresult PLUGIN_API Controller::notify(IMessage* message)
                     gatePeak.store(static_cast<float>(std::clamp(peak,0.,1.)),std::memory_order_relaxed);
                 if (attributes->getFloat("Comp",peak)==kResultOk && std::isfinite(peak))
                     compPeak.store(static_cast<float>(peak),std::memory_order_relaxed);
-                if (attributes->getFloat("Input", peak) == kResultOk && std::isfinite(peak))
-                    inputPeak.store(static_cast<float>(peak), std::memory_order_relaxed);
-                if (attributes->getFloat("Output", peak) == kResultOk && std::isfinite(peak))
-                    outputPeak.store(static_cast<float>(peak), std::memory_order_relaxed);
+                auto read=[&](const char* key,double missing=0.) {
+                    double value;
+                    return attributes->getFloat(key,value)==kResultOk && std::isfinite(value)?value:missing;
+                };
+                inputMeter.publish({read("InputL"),read("InputR"),read("InputVU",-1)});
+                outputMeter.publish({read("OutputL"),read("OutputR"),read("OutputVU",-1)});
                 return kResultOk;
             }
         }
@@ -495,8 +500,7 @@ MeterReading Controller::pollMeters(int mode)
 {
     sendMessageID(requests[mode]);
     return {clipReduction.exchange(0, std::memory_order_relaxed),
-            inputPeak.exchange(0, std::memory_order_relaxed),
-            outputPeak.exchange(0, std::memory_order_relaxed),
+            inputMeter.consume(),outputMeter.consume(),
             compPeak.exchange(0, std::memory_order_relaxed),
             drivePeak.exchange(0,std::memory_order_relaxed),
             gatePeak.exchange(0,std::memory_order_relaxed)};
@@ -525,8 +529,8 @@ tresult PLUGIN_API Controller::setParamNormalized(ParamID id,ParamValue value)
 
 BEGIN_FACTORY_DEF("DundasDSP", "", "")
 DEF_CLASS2(INLINE_UID_FROM_FUID(dundastrip::processorId), PClassInfo::kManyInstances, kVstAudioEffectClass,
-           "DundaStrip", Vst::kDistributable, "Fx|Channel Strip", "0.8.2", kVstVersionString,
+           "DundaStrip", Vst::kDistributable, "Fx|Channel Strip", "0.9.0", kVstVersionString,
            dundastrip::Processor::create)
 DEF_CLASS2(INLINE_UID_FROM_FUID(dundastrip::controllerId), PClassInfo::kManyInstances, kVstComponentControllerClass,
-           "DundaStrip Controller", 0, "", "0.8.2", kVstVersionString, dundastrip::Controller::create)
+           "DundaStrip Controller", 0, "", "0.9.0", kVstVersionString, dundastrip::Controller::create)
 END_FACTORY

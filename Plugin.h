@@ -3,13 +3,40 @@
 #include "public.sdk/source/vst/vstaudioeffect.h"
 #include "public.sdk/source/vst/vsteditcontroller.h"
 #include "Analyzer.h"
+#include "LevelMeter.h"
 #include <atomic>
 #include <cmath>
 #include <algorithm>
 
 namespace dundastrip {
 
-struct MeterReading { double reduction, input, output, compression, saturation, openness; };
+struct MeterReading {
+    double reduction;
+    Levels input,output;
+    double compression,saturation,openness;
+};
+
+inline void publishPeak(std::atomic<float>& slot,double value) {
+    auto pending=slot.load(std::memory_order_relaxed);
+    const float peak=static_cast<float>(value);
+    while (peak>pending && !slot.compare_exchange_weak(pending,peak,std::memory_order_relaxed)) {}
+}
+
+// Peaks accumulate between editor polls. The VU already has ballistics, so
+// only its latest position matters. Negative means no new audio arrived.
+struct MeterPort {
+    std::atomic<float> left{0},right{0},vu{-1};
+    void publish(const Levels& v) {
+        publishPeak(left,v.left);
+        publishPeak(right,v.right);
+        if (v.vu>=0) vu.store(float(std::min(v.vu,LevelMeter::fullScale)),std::memory_order_relaxed);
+    }
+    Levels consume() {
+        return {left.exchange(0,std::memory_order_relaxed),
+                right.exchange(0,std::memory_order_relaxed),
+                vu.exchange(-1,std::memory_order_relaxed)};
+    }
+};
 
 // Sample peak in dBFS. Fast attack, 30 dB/s fall, separate peak marker.
 struct PeakDisplay {
@@ -54,7 +81,8 @@ private:
     std::atomic<int> available{scopeOff};
     std::atomic<double> sampleRate {48000.0};
     std::atomic<float> clipReduction {0.0f};
-    std::atomic<float> inputPeak {0}, outputPeak {0}, compPeak {0}, drivePeak {0}, gatePeak {0};
+    MeterPort inputMeter,outputMeter;
+    std::atomic<float> compPeak {0}, drivePeak {0}, gatePeak {0};
 };
 
 } // namespace dundastrip
