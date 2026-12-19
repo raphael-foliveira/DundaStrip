@@ -844,8 +844,11 @@ private:
         a.text(L"IN",ioScale.x-40,inY-10,34,20,11,dim,true,false);
         a.text(L"OUT",ioScale.x-40,outY-10,34,20,11,dim,true,false);
         ruler(a,ioScale,outY);
-        a.text(L"OVERSAMPLING",533,6,232,20,10.5f,dim,true);
-        for (int i=0;i<2;++i) {
+        a.text(controller->isZeroLatency()?L"ZERO LATENCY":L"DRIVE / CLIP OVERSAMPLING",533,6,232,20,10.5f,dim,true);
+        if (controller->isZeroLatency()) {
+            a.box(533,29,232,31,panel,edge,10);
+            a.text(L"0 samples   ·   1× live and render",533,29,232,31,12,mint,true);
+        } else for (int i=0;i<2;++i) {
             int id=i?renderOS:liveOS;
             float x=i?645:533,w=i?120:106;
             a.box(x,29,w,31,panel,edge,10);

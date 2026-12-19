@@ -9,6 +9,7 @@
 
 #include <atomic>
 #include <cstring>
+#include <limits>
 #include <xmmintrin.h>
 
 using namespace Steinberg;
@@ -18,6 +19,13 @@ namespace dundastrip {
 
 const FUID processorId(0x6CD9C06C, 0x7CFB49D1, 0xBC1C19C0, 0xFD24DF79);
 const FUID controllerId(0xDA59D661, 0xE9BF479A, 0xBDCD720F, 0x8D24926E);
+// Distinct classes keep host delay compensation fixed and leave existing sessions untouched.
+const FUID zeroProcessorId(0xFD782EE0, 0x810F4DF9, 0x96333C02, 0x59C6AEF4);
+const FUID zeroControllerId(0x32A7B1BF, 0x221A4C2A, 0xB51815DC, 0xED68414F);
+static bool fixedRateParameter(bool zeroLatency,ParamID id)
+{
+    return zeroLatency && (id==liveOS || id==renderOS);
+}
 constexpr char curveRateMessage[] = "DundaStrip.CurveSampleRate";
 constexpr const char* requests[]={"DundaStrip.Meters","DundaStrip.Input","DundaStrip.Output"};
 constexpr char clipMeterResponse[] = "DundaStrip.ClipMeterResponse";
@@ -71,12 +79,13 @@ static bool readState(IBStream* state, Values& values)
 
 class Processor final : public AudioEffect {
 public:
-    Processor()
+    explicit Processor(bool zero):zeroLatency(zero),engine(zero)
     {
-        setControllerClass(controllerId);
+        setControllerClass(zero?zeroControllerId:controllerId);
         store(defaults);
     }
-    static FUnknown* create(void*) { return static_cast<IAudioProcessor*>(new Processor); }
+    static FUnknown* create(void*) { return static_cast<IAudioProcessor*>(new Processor(false)); }
+    static FUnknown* createZero(void*) { return static_cast<IAudioProcessor*>(new Processor(true)); }
 
     tresult PLUGIN_API initialize(FUnknown* context) override
     {
@@ -104,12 +113,12 @@ public:
 
     uint32 PLUGIN_API getLatencySamples() override
     {
-        return latency;
+        return zeroLatency?0:latency;
     }
 
     uint32 PLUGIN_API getTailSamples() override
     {
-        return latency+static_cast<uint32>(processSetup.sampleRate * 6.0);
+        return getLatencySamples()+static_cast<uint32>(processSetup.sampleRate * 6.0);
     }
 
     tresult PLUGIN_API notify(IMessage* message) override
@@ -196,7 +205,7 @@ public:
     tresult PLUGIN_API process(ProcessData& data) override
     {
         auto values = snapshot();
-        Automation automation(data.inputParameterChanges);
+        Automation automation(data.inputParameterChanges,zeroLatency);
         if (data.numSamples <= 0 || data.numInputs == 0 || data.numOutputs == 0) {
             automation.apply(data.numSamples, values, parameters);
             return kResultOk;
@@ -213,9 +222,10 @@ private:
     using AtomicValues = std::array<std::atomic<double>, parameterCount>;
 
     struct Point {
-        IParamValueQueue* queue = nullptr;
-        int32 index = 0, offset = 0;
-        ParamValue value = 0.0;
+        IParamValueQueue* queue;
+        ParamID id;
+        int32 index,offset;
+        ParamValue value;
 
         void next()
         {
@@ -225,34 +235,43 @@ private:
     };
 
     struct Automation {
+        // Only initialize and visit the queues actually supplied by the host.
+        // All storage stays on the stack, even for sample-accurate automation.
         std::array<Point, parameterCount> points;
-        bool pending = false;
+        unsigned count=0;
+        // Most samples have no host automation event, even in an automated block.
+        static constexpr auto noOffset=std::numeric_limits<int32>::max();
+        int32 nextOffset=noOffset;
 
-        explicit Automation(IParameterChanges* changes)
+        Automation(IParameterChanges* changes,bool zeroLatency)
         {
             if (!changes)
                 return;
-            for (int32 i = 0; i < changes->getParameterCount(); ++i) {
+            const int32 numQueues=changes->getParameterCount();
+            for (int32 i=0;i<numQueues && count<points.size();++i) {
                 auto* queue = changes->getParameterData(i);
-                if (queue && queue->getParameterId() < parameterCount &&
-                    !retired(queue->getParameterId()) && queue->getPointCount() > 0) {
-                    const auto id = queue->getParameterId();
-                    auto& point = points[id];
-                    point.queue = queue;
-                    point.next();
-                    pending |= point.queue != nullptr;
+                if (!queue) continue;
+                const auto id=queue->getParameterId();
+                if (id>=parameterCount || retired(id) || fixedRateParameter(zeroLatency,id)) continue;
+                auto& point=points[count];
+                point={queue,id,0,0,0.};
+                point.next();
+                if (point.queue) {
+                    nextOffset=std::min(nextOffset,point.offset);
+                    ++count;
                 }
             }
         }
 
         bool apply(int32 sample, Values& values, AtomicValues& shared)
         {
-            if (!pending)
+            if (sample<nextOffset || nextOffset==noOffset)
                 return false;
             bool changed = false;
-            pending = false;
-            for (unsigned id = 0; id < parameterCount; ++id) {
-                auto& point = points[id];
+            nextOffset=noOffset;
+            for (unsigned i=0;i<count;++i) {
+                auto& point=points[i];
+                const auto id=point.id;
                 while (point.queue && point.offset <= sample) {
                     if (std::isfinite(point.value)) {
                         values[id] = snap(id,std::clamp(point.value,0.,1.));
@@ -261,7 +280,7 @@ private:
                     }
                     point.next();
                 }
-                pending |= point.queue != nullptr;
+                if (point.queue) nextOffset=std::min(nextOffset,point.offset);
             }
             return changed;
         }
@@ -326,9 +345,10 @@ private:
     void store(const Values& values)
     {
         for (unsigned i = 0; i < parameterCount; ++i)
-            parameters[i].store(values[i], std::memory_order_relaxed);
+            parameters[i].store(fixedRateParameter(zeroLatency,i)?0.:values[i], std::memory_order_relaxed);
     }
 
+    const bool zeroLatency;
     Engine engine;
     Analyzer analyzer;
     std::atomic<double> analysisRate{48000};
@@ -372,7 +392,9 @@ tresult PLUGIN_API Controller::initialize(FUnknown* context)
         String128 title{}, unit{}, text{};
         UString(title,128).fromAscii(spec.title.c_str());
         UString(unit,128).fromAscii(spec.unit.c_str());
-        if (retired(i))
+        if (fixedRateParameter(zeroLatency,i))
+            parameters.addParameter(title,nullptr,0,0,ParameterInfo::kIsHidden|ParameterInfo::kIsReadOnly,i);
+        else if (retired(i))
             parameters.addParameter(title,nullptr,1,defaults[i],ParameterInfo::kIsHidden|ParameterInfo::kIsReadOnly,i);
         else if (i==bypass)
             parameters.addParameter(title,nullptr,1,0,ParameterInfo::kCanAutomate|ParameterInfo::kIsBypass,i);
@@ -455,14 +477,14 @@ tresult PLUGIN_API Controller::setComponentState(IBStream* state)
     if (!readState(state, values))
         return kResultFalse;
     for (unsigned i=0;i<parameterCount;++i)
-        EditController::setParamNormalized(i,values[i]);
+        EditController::setParamNormalized(i,fixedRateParameter(zeroLatency,i)?0.:values[i]);
     return kResultOk;
 }
 
 tresult PLUGIN_API Controller::setParamNormalized(ParamID id,ParamValue value)
 {
     if (id>=parameterCount || !std::isfinite(value)) return kInvalidArgument;
-    if (retired(id)) return kResultFalse;
+    if (retired(id) || fixedRateParameter(zeroLatency,id)) return kResultFalse;
     return EditController::setParamNormalized(id,snap(id,std::clamp(value,0.,1.)));
 }
 
@@ -474,4 +496,9 @@ DEF_CLASS2(INLINE_UID_FROM_FUID(dundastrip::processorId), PClassInfo::kManyInsta
            dundastrip::Processor::create)
 DEF_CLASS2(INLINE_UID_FROM_FUID(dundastrip::controllerId), PClassInfo::kManyInstances, kVstComponentControllerClass,
            "DundaStrip Controller", 0, "", "0.7.3", kVstVersionString, dundastrip::Controller::create)
+DEF_CLASS2(INLINE_UID_FROM_FUID(dundastrip::zeroProcessorId), PClassInfo::kManyInstances, kVstAudioEffectClass,
+           "DundaStrip Zero Latency", Vst::kDistributable, "Fx|Channel Strip", "0.7.3", kVstVersionString,
+           dundastrip::Processor::createZero)
+DEF_CLASS2(INLINE_UID_FROM_FUID(dundastrip::zeroControllerId), PClassInfo::kManyInstances, kVstComponentControllerClass,
+           "DundaStrip Zero Controller", 0, "", "0.7.3", kVstVersionString, dundastrip::Controller::createZero)
 END_FACTORY
