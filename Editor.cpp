@@ -914,7 +914,7 @@ private:
             a.line(cx+124*s,149-124*c,cx+r*s,149-r*c,color,major?1.3f:1.f);
             if(major) a.text((db==1?L"+":L"")+std::to_wstring(db),cx+132*s-10,149-132*c-7,20,14,9.5f,color,true);
         }
-        a.text(stage?L"OUT   VU":L"IN   VU",cx-29,42,58,17,10.7f,ink,true);
+        a.text(stage?L"OUT":L"IN",cx-29,42,58,17,10.7f,ink,true);
         for(int sign:{-1,1}) a.line(cx+29*sign,50,cx+39*sign,50,fade(ink,100));
     }
     void railFace(Art a) {
@@ -1018,7 +1018,7 @@ private:
         }
         a.line(777,525,788,525,fade(ink,115));
         a.line(836,525,847,525,fade(ink,115));
-        a.text(L"GR  dB",790,515,44,19,11,ink,true);
+        a.text(L"GR",790,515,44,19,11,ink,true);
         a.g.Restore(saved);
     }
     void grNeedle(Art a) {
@@ -1771,7 +1771,7 @@ private:
             else if (isPass(bandShape(v,band(side,selection[side]))))
                 tip=L"Drag horizontally for cutoff    ·    Drag vertically or scroll for resonance    ·    Q 0.707 gives a smooth Butterworth roll-off";
             a.text(tip,20,650,922,24,11.7f,dim,false,false);
-            a.text(L"DundaStrip   0.9.1",1073,650,120,24,11,muted,true);
+            a.text(L"DundaStrip   0.9.2",1073,650,120,24,11,muted,true);
         }
     }
     void draw(HDC dc)
