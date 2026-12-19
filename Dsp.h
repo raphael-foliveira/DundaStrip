@@ -992,12 +992,12 @@ public:
     }
     void set(const Values& v,bool render=false)
     {
-        if (zeroLatency) {
+        if (zeroLatency && (v[liveOS]!=0 || v[renderOS]!=0)) {
             // Ignore host/preset oversampling values even in offline processing.
             const auto effective=processingValues(v);
             setEffective(effective,false);
         } else {
-            setEffective(v,render);
+            setEffective(v,render && !zeroLatency);
         }
     }
 private:

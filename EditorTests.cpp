@@ -1,6 +1,7 @@
 // Load the actual x64 binary into a hidden window and exercise the native editor.
 #include "Params.h"
 #include "public.sdk/source/vst/hosting/hostclasses.h"
+#include "public.sdk/source/vst/hosting/parameterchanges.h"
 #include "public.sdk/source/common/memorystream.h"
 #include "pluginterfaces/vst/ivstaudioprocessor.h"
 #include "pluginterfaces/vst/ivstmessage.h"
@@ -715,7 +716,6 @@ int wmain(int argc,wchar_t** argv)
     component->release();
     ctl->terminate();
     ctl->release();
-    DestroyWindow(parent);
     PClassInfo zeroInfo{};
     require(f->getClassInfo(2,&zeroInfo)==kResultOk &&
             std::strcmp(zeroInfo.name,"DundaStrip Zero Latency")==0,"zero-latency factory entry");
@@ -739,6 +739,32 @@ int wmain(int argc,wchar_t** argv)
             (osParam.flags&ParameterInfo::kIsHidden) && !(osParam.flags&ParameterInfo::kCanAutomate),
             "no zero-latency oversampling automation");
     require(zeroComponent->setState(state(11,zeroPreset))==kResultOk,"zero-latency state");
+    auto checkZeroState=[&] {
+        auto stream=owned(new MemoryStream);
+        require(zeroComponent->getState(stream)==kResultOk,"save zero-latency state");
+        stream->seek(0,IBStream::kIBSeekSet,nullptr);
+        int version=0;
+        Values values{};
+        require(stream->read(&version,sizeof(version),nullptr)==kResultOk && version==11 &&
+                stream->read(values.data(),sizeof(values),nullptr)==kResultOk &&
+                values[liveOS]==0 && values[renderOS]==0,"zero-latency state saves both rates as Off");
+    };
+    checkZeroState();
+    auto zeroView=zeroCtl->createView(ViewType::kEditor);
+    require(zeroView && zeroView->attached(parent,kPlatformTypeHWND)==kResultOk,"attach zero-latency editor");
+    child=GetWindow(parent,GW_CHILD);
+    require(child,"zero-latency child");
+    render(argc>23?argv[23]:nullptr);
+    require(zeroView->removed()==kResultOk,"detach zero-latency editor");
+    zeroView->release();
+    DestroyWindow(parent);
+    ParameterChanges changes(3);
+    auto point=[&](ParamID id,int32 offset,double value) {
+        int32 queueIndex=0,pointIndex=0;
+        auto* queue=changes.addParameterData(id,queueIndex);
+        require(queue && queue->addPoint(offset,value,pointIndex)==kResultOk,"queue test automation");
+    };
+    process.inputParameterChanges=&changes;
     for (auto mode:{kRealtime,kOffline}) {
         setup.processMode=process.processMode=mode;
         require(zeroAudio->setupProcessing(setup)==kResultOk && zeroAudio->getLatencySamples()==0 &&
@@ -746,8 +772,31 @@ int wmain(int argc,wchar_t** argv)
                 "zero-latency setup and reported latency");
         std::fill_n(l,512,0.f); std::fill_n(r,512,0.f);
         l[0]=.5f; r[0]=-.25f;
+        changes.clearQueue();
+        point(liveOS,11,1); point(renderOS,47,1);
+        ib.silenceFlags=ob.silenceFlags=0;
         require(zeroAudio->process(process)==kResultOk &&
                 std::equal(l,l+512,ol) && std::equal(r,r+512,orr),"sample-zero signal through VST3 wrapper");
+        checkZeroState();
+        changes.clearQueue();
+        // A sparse queue must take effect at the correct block offset, including
+        // its second point. The engine smooths edits on an eight-sample grid.
+        point(inputGain,24,.625); point(inputGain,256,defaults[inputGain]);
+        std::fill_n(l,512,.25f);
+        std::fill_n(r,512,-.125f);
+        ib.silenceFlags=ob.silenceFlags=0;
+        require(zeroAudio->process(process)==kResultOk,"process sparse automation");
+        // A 6 dB step has a 5 ms time constant, so the ramp is still moving
+        // when the second point arrives. Check both sides of each boundary.
+        constexpr double tau=48000*.005;
+        for(int i:{0,23,24,255,256,511}) {
+            int elapsed=(i/8+1)*8;
+            double rise=std::clamp(elapsed-24,0,256-24);
+            double fall=std::max(0,elapsed-256);
+            double dbs=6*(1-std::exp(-rise/tau))*std::exp(-fall/tau);
+            require(std::abs(ol[i]-.25*std::pow(10.,dbs/20))<1.e-6,
+                    "zero-latency sparse automation timing");
+        }
         zeroAudio->setProcessing(false);
         zeroComponent->setActive(false);
     }

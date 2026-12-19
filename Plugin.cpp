@@ -22,6 +22,10 @@ const FUID controllerId(0xDA59D661, 0xE9BF479A, 0xBDCD720F, 0x8D24926E);
 // Distinct classes keep host delay compensation fixed and leave existing sessions untouched.
 const FUID zeroProcessorId(0xFD782EE0, 0x810F4DF9, 0x96333C02, 0x59C6AEF4);
 const FUID zeroControllerId(0x32A7B1BF, 0x221A4C2A, 0xB51815DC, 0xED68414F);
+static bool fixedRateParameter(bool zeroLatency,ParamID id)
+{
+    return zeroLatency && (id==liveOS || id==renderOS);
+}
 constexpr char curveRateMessage[] = "DundaStrip.CurveSampleRate";
 constexpr const char* requests[]={"DundaStrip.Meters","DundaStrip.Input","DundaStrip.Output"};
 constexpr char clipMeterResponse[] = "DundaStrip.ClipMeterResponse";
@@ -201,7 +205,7 @@ public:
     tresult PLUGIN_API process(ProcessData& data) override
     {
         auto values = snapshot();
-        Automation automation(data.inputParameterChanges);
+        Automation automation(data.inputParameterChanges,zeroLatency);
         if (data.numSamples <= 0 || data.numInputs == 0 || data.numOutputs == 0) {
             automation.apply(data.numSamples, values, parameters);
             return kResultOk;
@@ -218,9 +222,10 @@ private:
     using AtomicValues = std::array<std::atomic<double>, parameterCount>;
 
     struct Point {
-        IParamValueQueue* queue = nullptr;
-        int32 index = 0, offset = 0;
-        ParamValue value = 0.0;
+        IParamValueQueue* queue;
+        ParamID id;
+        int32 index,offset;
+        ParamValue value;
 
         void next()
         {
@@ -230,24 +235,30 @@ private:
     };
 
     struct Automation {
+        // Only initialize and visit the queues actually supplied by the host.
+        // All storage stays on the stack, even for sample-accurate automation.
         std::array<Point, parameterCount> points;
+        unsigned count=0;
         // Most samples have no host automation event, even in an automated block.
         static constexpr auto noOffset=std::numeric_limits<int32>::max();
         int32 nextOffset=noOffset;
 
-        explicit Automation(IParameterChanges* changes)
+        Automation(IParameterChanges* changes,bool zeroLatency)
         {
             if (!changes)
                 return;
-            for (int32 i = 0; i < changes->getParameterCount(); ++i) {
+            const int32 numQueues=changes->getParameterCount();
+            for (int32 i=0;i<numQueues && count<points.size();++i) {
                 auto* queue = changes->getParameterData(i);
-                if (queue && queue->getParameterId() < parameterCount &&
-                    !retired(queue->getParameterId()) && queue->getPointCount() > 0) {
-                    const auto id = queue->getParameterId();
-                    auto& point = points[id];
-                    point.queue = queue;
-                    point.next();
-                    if (point.queue) nextOffset=std::min(nextOffset,point.offset);
+                if (!queue) continue;
+                const auto id=queue->getParameterId();
+                if (id>=parameterCount || retired(id) || fixedRateParameter(zeroLatency,id)) continue;
+                auto& point=points[count];
+                point={queue,id,0,0,0.};
+                point.next();
+                if (point.queue) {
+                    nextOffset=std::min(nextOffset,point.offset);
+                    ++count;
                 }
             }
         }
@@ -258,8 +269,9 @@ private:
                 return false;
             bool changed = false;
             nextOffset=noOffset;
-            for (unsigned id = 0; id < parameterCount; ++id) {
-                auto& point = points[id];
+            for (unsigned i=0;i<count;++i) {
+                auto& point=points[i];
+                const auto id=point.id;
                 while (point.queue && point.offset <= sample) {
                     if (std::isfinite(point.value)) {
                         values[id] = snap(id,std::clamp(point.value,0.,1.));
@@ -333,7 +345,7 @@ private:
     void store(const Values& values)
     {
         for (unsigned i = 0; i < parameterCount; ++i)
-            parameters[i].store(values[i], std::memory_order_relaxed);
+            parameters[i].store(fixedRateParameter(zeroLatency,i)?0.:values[i], std::memory_order_relaxed);
     }
 
     const bool zeroLatency;
@@ -380,7 +392,7 @@ tresult PLUGIN_API Controller::initialize(FUnknown* context)
         String128 title{}, unit{}, text{};
         UString(title,128).fromAscii(spec.title.c_str());
         UString(unit,128).fromAscii(spec.unit.c_str());
-        if (zeroLatency && (i==liveOS || i==renderOS))
+        if (fixedRateParameter(zeroLatency,i))
             parameters.addParameter(title,nullptr,0,0,ParameterInfo::kIsHidden|ParameterInfo::kIsReadOnly,i);
         else if (retired(i))
             parameters.addParameter(title,nullptr,1,defaults[i],ParameterInfo::kIsHidden|ParameterInfo::kIsReadOnly,i);
@@ -465,14 +477,14 @@ tresult PLUGIN_API Controller::setComponentState(IBStream* state)
     if (!readState(state, values))
         return kResultFalse;
     for (unsigned i=0;i<parameterCount;++i)
-        EditController::setParamNormalized(i,zeroLatency && (i==liveOS || i==renderOS)?0:values[i]);
+        EditController::setParamNormalized(i,fixedRateParameter(zeroLatency,i)?0.:values[i]);
     return kResultOk;
 }
 
 tresult PLUGIN_API Controller::setParamNormalized(ParamID id,ParamValue value)
 {
     if (id>=parameterCount || !std::isfinite(value)) return kInvalidArgument;
-    if (retired(id) || (zeroLatency && (id==liveOS || id==renderOS))) return kResultFalse;
+    if (retired(id) || fixedRateParameter(zeroLatency,id)) return kResultFalse;
     return EditController::setParamNormalized(id,snap(id,std::clamp(value,0.,1.)));
 }
 
