@@ -22,6 +22,25 @@ void require(bool ok,const char* name)
     if (!ok) { std::fprintf(stderr,"Failed: %s\n",name); std::exit(1); }
 }
 
+struct TestHandler final : IComponentHandler {
+    IAudioProcessor* audio=nullptr;
+    int restarts=0;
+    uint32 delay=0;
+    uint32 PLUGIN_API addRef() override { return 1; }
+    uint32 PLUGIN_API release() override { return 1; }
+    tresult PLUGIN_API queryInterface(const TUID,void** out) override { *out=nullptr; return kNoInterface; }
+    tresult PLUGIN_API beginEdit(ParamID) override { return kResultOk; }
+    tresult PLUGIN_API performEdit(ParamID,ParamValue) override { return kResultOk; }
+    tresult PLUGIN_API endEdit(ParamID) override { return kResultOk; }
+    tresult PLUGIN_API restartComponent(int32 flags) override {
+        if (flags & kLatencyChanged) {
+            ++restarts;
+            delay=audio->getLatencySamples();
+        }
+        return kResultOk;
+    }
+};
+
 struct TestFrame : IPlugFrame {
     uint32 PLUGIN_API addRef() override { return 1; }
     uint32 PLUGIN_API release() override { return 1; }
@@ -187,7 +206,7 @@ int wmain(int argc,wchar_t** argv)
         }
         return hash;
     };
-    auto drag=[&](int x,int y,int u,int v,WPARAM keys=0) {
+    auto beginDrag=[&](int x,int y,WPARAM keys=0) {
         // A physical Alt press must not turn a simulated drag into an
         // axis lock or a simulated click into a bypass. Thread-local only.
         BYTE keyboard[256]{};
@@ -195,6 +214,9 @@ int wmain(int argc,wchar_t** argv)
         keyboard[VK_MENU]=keyboard[VK_LMENU]=keyboard[VK_RMENU]=0;
         SetKeyboardState(keyboard);
         SendMessageW(child,WM_LBUTTONDOWN,keys,MAKELPARAM(x,y));
+    };
+    auto drag=[&](int x,int y,int u,int v,WPARAM keys=0) {
+        beginDrag(x,y,keys);
         SendMessageW(child,WM_MOUSEMOVE,keys|MK_LBUTTON,MAKELPARAM(u,v));
         SendMessageW(child,WM_LBUTTONUP,0,MAKELPARAM(u,v));
         render();
@@ -321,7 +343,7 @@ int wmain(int argc,wchar_t** argv)
     click(start.x,start.y);
     SendMessageW(child,WM_MOUSEMOVE,0,MAKELPARAM(516,388));
     render(argc>12?argv[12]:nullptr);
-    SendMessageW(child,WM_LBUTTONDOWN,0,MAKELPARAM(start.x,start.y));
+    beginDrag(start.x,start.y);
     auto motion=[&](int dx,int dy,WPARAM flags) {
         SendMessageW(child,WM_MOUSEMOVE,MK_LBUTTON|flags,MAKELPARAM(start.x+dx,start.y+dy));
     };
@@ -555,7 +577,7 @@ int wmain(int argc,wchar_t** argv)
     drag(604,268,604,236,MK_CONTROL);
     require(ctl->getParamNormalized(band(0,2,q))>defaults[band(0,2,q)],"ctrl Q");
     // One held gesture with two modifier transitions.
-    SendMessageW(child,WM_LBUTTONDOWN,0,MAKELPARAM(604,268));
+    beginDrag(604,268);
     SendMessageW(child,WM_MOUSEMOVE,MK_LBUTTON,MAKELPARAM(604,261));
     double g=val(band(0,2,db)), width=val(band(0,2,q));
     SendMessageW(child,WM_MOUSEMOVE,MK_LBUTTON|MK_CONTROL,MAKELPARAM(604,250));
@@ -588,7 +610,7 @@ int wmain(int argc,wchar_t** argv)
     require(val(fetRatio)==.75,"FET ratio wheel down from All");
     drag(671,564,671,564,MK_CONTROL);
     require(val(fetRatio)==0,"reset to 4:1");
-    SendMessageW(child,WM_LBUTTONDOWN,0,MAKELPARAM(671,564));
+    beginDrag(671,564);
     for (int px=1;px<=112;++px) {
         SendMessageW(child,WM_MOUSEMOVE,MK_LBUTTON,MAKELPARAM(671,564-px));
         require(val(fetRatio)==.25*std::round(px/28.),"slow FET ratio drag");
@@ -670,9 +692,9 @@ int wmain(int argc,wchar_t** argv)
             if (k%4==3) SendMessageW(child,WM_TIMER,1,0);
         }
     };
-    click(821,44); run(16); // off
-    click(886,44); run(24); // input
-    click(951,44); run(40); // output
+    click(887,44); run(16); // off
+    click(932,44); run(24); // input
+    click(977,44); run(40); // output
     render(argc>4?argv[4]:nullptr);
     SendMessageW(child,WM_LBUTTONDBLCLK,0,MAKELPARAM(540,455));
     require(viewHeight()==814,"restore tall EQ");
@@ -698,66 +720,62 @@ int wmain(int argc,wchar_t** argv)
         int pic=style==Tape?20:21;
         render(argc>pic?argv[pic]:nullptr);
     }
-    view->setFrame(nullptr);
+    require(f->countClasses()==2,"only one processor and its controller");
+    TestHandler handler;
+    handler.audio=audio;
+    ctl->setComponentHandler(&handler);
+    auto load=[&](const Values& preset){
+        require(component->setState(state(11,preset))==kResultOk &&
+                ctl->setComponentState(state(11,preset))==kResultOk,"load original 0.8.0 preset");
+        SendMessageW(child,WM_TIMER,1,0); render();
+    };
+    auto tracking=defaults;
+    tracking[liveOS]=1./3;
+    tracking[renderOS]=2./3;
+    load(tracking);
+    auto impulse=[&](int delay) {
+        std::fill_n(l,512,0.f); std::fill_n(r,512,0.f);
+        l[0]=.5f; r[0]=-.25f;
+        ib.silenceFlags=ob.silenceFlags=0;
+        require(audio->getLatencySamples()==delay && audio->process(process)==kResultOk,"reported delay");
+        for (int i=0;i<512;++i)
+            require(ol[i]==(i==delay?.5f:0.f) && orr[i]==(i==delay?-.25f:0.f),"actual sample delay");
+    };
+    click(791,44);
+    require(handler.restarts==1 && handler.delay==0,"host sees new delay on first notification");
+    render(argc>23?argv[23]:nullptr);
+    click(565,44); click(667,44);
+    require(val(liveOS)==tracking[liveOS] && val(renderOS)==tracking[renderOS],"menus disabled while tracking");
+    auto tracked=owned(new MemoryStream);
+    require(component->getState(tracked)==kResultOk,"save tracking mode");
+    impulse(0);
+    click(791,44);
+    require(handler.restarts==2 && handler.delay==40,"restore latency");
+    require(val(liveOS)==tracking[liveOS] && val(renderOS)==tracking[renderOS],"restore oversampling");
+    auto recall=[&] {
+        tracked->seek(0,IBStream::kIBSeekSet,nullptr);
+        require(component->setState(tracked)==kResultOk,"recall tracking processor");
+        tracked->seek(0,IBStream::kIBSeekSet,nullptr);
+        require(ctl->setComponentState(tracked)==kResultOk && val(liveOS)==tracking[liveOS] &&
+                val(renderOS)==tracking[renderOS],"recall tracking controller");
+        SendMessageW(child,WM_TIMER,1,0); render();
+    };
+    recall(); recall();
+    require(handler.restarts==3 && handler.delay==0,"recall only notifies on change");
+    require(component->setState(state(12,defaults))!=kResultOk && audio->getLatencySamples()==0,"truncated mode");
+    load(defaults);
+    require(handler.restarts==4 && handler.delay==40,"legacy presets return to normal latency");
     audio->setProcessing(false);
     component->setActive(false);
-    ViewRect box(0,0,880,420);
-    require(view->checkSizeConstraint(&box)==kResultTrue && view->onSize(&box)==kResultOk,"resize");
-    render(argc>7?argv[7]:nullptr);
-    ViewRect minimum(0,0,810,500);
-    require(view->checkSizeConstraint(&minimum)==kResultTrue && view->onSize(&minimum)==kResultOk,"minimum width");
-    render(argc>22?argv[22]:nullptr);
-    require(view->removed()==kResultOk,"detach");
-    view->release();
-    pc->disconnect(cc);
-    cc->disconnect(pc);
-    cc->release(); pc->release(); audio->release();
-    component->terminate();
-    component->release();
-    ctl->terminate();
-    ctl->release();
-    PClassInfo zeroInfo{};
-    require(f->getClassInfo(2,&zeroInfo)==kResultOk &&
-            std::strcmp(zeroInfo.name,"DundaStrip Zero Latency")==0,"zero-latency factory entry");
-    IComponent* zeroComponent=nullptr;
-    require(f->createInstance(zeroInfo.cid,IComponent::iid,(void**)&zeroComponent)==kResultOk &&
-            zeroComponent->initialize(&host)==kResultOk,"zero-latency component");
-    IAudioProcessor* zeroAudio=nullptr;
-    require(zeroComponent->queryInterface(IAudioProcessor::iid,(void**)&zeroAudio)==kResultOk,
-            "zero-latency audio interface");
-    TUID zeroControllerId{};
-    IEditController* zeroCtl=nullptr;
-    require(zeroComponent->getControllerClassId(zeroControllerId)==kResultOk &&
-            f->createInstance(zeroControllerId,IEditController::iid,(void**)&zeroCtl)==kResultOk &&
-            zeroCtl->initialize(&host)==kResultOk,"zero-latency controller");
-    auto zeroPreset=defaults;
-    zeroPreset[liveOS]=zeroPreset[renderOS]=1;
-    require(zeroCtl->setComponentState(state(11,zeroPreset))==kResultOk &&
-            zeroCtl->getParamNormalized(renderOS)==0,"zero-latency controller ignores saved oversampling");
-    ParameterInfo osParam{};
-    require(zeroCtl->getParameterInfo(renderOS,osParam)==kResultOk &&
-            (osParam.flags&ParameterInfo::kIsHidden) && !(osParam.flags&ParameterInfo::kCanAutomate),
-            "no zero-latency oversampling automation");
-    require(zeroComponent->setState(state(11,zeroPreset))==kResultOk,"zero-latency state");
-    auto checkZeroState=[&] {
-        auto stream=owned(new MemoryStream);
-        require(zeroComponent->getState(stream)==kResultOk,"save zero-latency state");
-        stream->seek(0,IBStream::kIBSeekSet,nullptr);
-        int version=0;
-        Values values{};
-        require(stream->read(&version,sizeof(version),nullptr)==kResultOk && version==11 &&
-                stream->read(values.data(),sizeof(values),nullptr)==kResultOk &&
-                values[liveOS]==0 && values[renderOS]==0,"zero-latency state saves both rates as Off");
-    };
-    checkZeroState();
-    auto zeroView=zeroCtl->createView(ViewType::kEditor);
-    require(zeroView && zeroView->attached(parent,kPlatformTypeHWND)==kResultOk,"attach zero-latency editor");
-    child=GetWindow(parent,GW_CHILD);
-    require(child,"zero-latency child");
-    render(argc>23?argv[23]:nullptr);
-    require(zeroView->removed()==kResultOk,"detach zero-latency editor");
-    zeroView->release();
-    DestroyWindow(parent);
+    require(component->setActive(true)==kResultOk && audio->setProcessing(true)==kResultOk,"resume normal");
+    impulse(40);
+    for(int repeat=0;repeat<3;++repeat) {
+        click(791,44); impulse(0);
+        click(791,44); impulse(40);
+    }
+    audio->setProcessing(false);
+    component->setActive(false);
+    recall();
     ParameterChanges changes(3);
     auto point=[&](ParamID id,int32 offset,double value) {
         int32 queueIndex=0,pointIndex=0;
@@ -767,17 +785,17 @@ int wmain(int argc,wchar_t** argv)
     process.inputParameterChanges=&changes;
     for (auto mode:{kRealtime,kOffline}) {
         setup.processMode=process.processMode=mode;
-        require(zeroAudio->setupProcessing(setup)==kResultOk && zeroAudio->getLatencySamples()==0 &&
-                zeroComponent->setActive(true)==kResultOk && zeroAudio->setProcessing(true)==kResultOk,
+        require(audio->setupProcessing(setup)==kResultOk && audio->getLatencySamples()==0 &&
+                component->setActive(true)==kResultOk && audio->setProcessing(true)==kResultOk,
                 "zero-latency setup and reported latency");
         std::fill_n(l,512,0.f); std::fill_n(r,512,0.f);
         l[0]=.5f; r[0]=-.25f;
         changes.clearQueue();
         point(liveOS,11,1); point(renderOS,47,1);
         ib.silenceFlags=ob.silenceFlags=0;
-        require(zeroAudio->process(process)==kResultOk &&
+        require(audio->process(process)==kResultOk &&
                 std::equal(l,l+512,ol) && std::equal(r,r+512,orr),"sample-zero signal through VST3 wrapper");
-        checkZeroState();
+
         changes.clearQueue();
         // A sparse queue must take effect at the correct block offset, including
         // its second point. The engine smooths edits on an eight-sample grid.
@@ -785,7 +803,7 @@ int wmain(int argc,wchar_t** argv)
         std::fill_n(l,512,.25f);
         std::fill_n(r,512,-.125f);
         ib.silenceFlags=ob.silenceFlags=0;
-        require(zeroAudio->process(process)==kResultOk,"process sparse automation");
+        require(audio->process(process)==kResultOk,"process sparse automation");
         // A 6 dB step has a 5 ms time constant, so the ramp is still moving
         // when the second point arrives. Check both sides of each boundary.
         constexpr double tau=48000*.005;
@@ -797,14 +815,27 @@ int wmain(int argc,wchar_t** argv)
             require(std::abs(ol[i]-.25*std::pow(10.,dbs/20))<1.e-6,
                     "zero-latency sparse automation timing");
         }
-        zeroAudio->setProcessing(false);
-        zeroComponent->setActive(false);
+        audio->setProcessing(false);
+        component->setActive(false);
     }
-    zeroAudio->release();
-    zeroComponent->terminate();
-    zeroComponent->release();
-    zeroCtl->terminate();
-    zeroCtl->release();
+    ctl->setComponentHandler(nullptr);
+    view->setFrame(nullptr);
+    ViewRect box(0,0,880,420);
+    require(view->checkSizeConstraint(&box)==kResultTrue && view->onSize(&box)==kResultOk,"resize");
+    render(argc>7?argv[7]:nullptr);
+    ViewRect minimum(0,0,810,500);
+    require(view->checkSizeConstraint(&minimum)==kResultTrue && view->onSize(&minimum)==kResultOk,"minimum width");
+    render(argc>22?argv[22]:nullptr);
+    require(view->removed()==kResultOk,"detach");
+    view->release();
+    DestroyWindow(parent);
+    pc->disconnect(cc);
+    cc->disconnect(pc);
+    cc->release(); pc->release(); audio->release();
+    component->terminate();
+    component->release();
+    ctl->terminate();
+    ctl->release();
     f->release();
     quit();
     FreeLibrary(lib);

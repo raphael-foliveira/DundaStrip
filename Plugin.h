@@ -30,8 +30,8 @@ struct PeakDisplay {
 
 class Controller final : public Steinberg::Vst::EditController {
 public:
-    static Steinberg::FUnknown* create(void*) { return static_cast<Steinberg::Vst::IEditController*>(new Controller(false)); }
-    static Steinberg::FUnknown* createZero(void*) { return static_cast<Steinberg::Vst::IEditController*>(new Controller(true)); }
+    static Steinberg::FUnknown* create(void*) { return static_cast<Steinberg::Vst::IEditController*>(new Controller); }
+    void toggleLatency();
     bool isZeroLatency() const { return zeroLatency; }
     Steinberg::tresult PLUGIN_API initialize(Steinberg::FUnknown* context) override;
     Steinberg::tresult PLUGIN_API setComponentState(Steinberg::IBStream* state) override;
@@ -48,8 +48,8 @@ public:
     }
 
 private:
-    explicit Controller(bool zero):zeroLatency(zero) {}
-    const bool zeroLatency;
+    void latencyChanged(bool zero,bool userEdit);
+    bool zeroLatency=false;
     std::array<std::atomic<float>,spectrumSize> spectrum{};
     std::atomic<int> available{scopeOff};
     std::atomic<double> sampleRate {48000.0};

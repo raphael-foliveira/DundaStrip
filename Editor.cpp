@@ -108,7 +108,7 @@ struct Art {
         line(x,y-7,x,y-.5f,c,1.8f);
     }
 };
-enum Action { Nothing, Toggle, Dial, Select, Slot, Tab, Pick, Graph, Node, Menu, Scope, Grip,
+enum Action { Nothing, Toggle, LatencySwitch, Dial, Select, Slot, Tab, Pick, Graph, Node, Menu, Scope, Grip,
               EqView, ConsolePick, ConsoleNode, ConsoleTitle, Probe, Focus };
 struct Hit {
     Action action=Nothing;
@@ -389,7 +389,8 @@ private:
         Values next{};
         for (int i=0;i<parameterCount;++i) next[i]=controller->getParamNormalized(i);
         double sr=controller->curveSampleRate();
-        if (next==v && sr==rate) return false;
+        if (next==v && sr==rate && zero==controller->isZeroLatency()) return false;
+        zero=controller->isZeroLatency();
         v=next; rate=sr;
         return true;
     }
@@ -554,6 +555,11 @@ private:
                 controller->pollMeters(scope);
                 invalidate();
                 break;
+            case LatencySwitch:
+                controller->toggleLatency();
+                hint.clear();
+                sync(); invalidate();
+                break;
             case Toggle: edit(id,1-v[id]); break;
             case Tab: side=id; hint.clear(); invalidate(); break;
             case Focus:
@@ -669,6 +675,9 @@ private:
                 next=L"Turn left for a narrower band, right for a broader one. Double-click to enter Q.";
             if (h.action==Grip) next=L"Drag to resize the EQ panel. Double-click to restore the default height.";
             if (h.action==Toggle && h.id==polarity) next=L"Invert input polarity on both channels.";
+            if (h.action==LatencySwitch)
+                next=zero ? L"Zero Latency uses 1× for playback and export. Click to restore Live and Render settings."
+                          : L"Track with zero added delay and 1× processing. Switch while stopped to avoid interrupting playback.";
             if (h.action==Dial && h.id==gateHold) next=L"Hold keeps the gate open before release. Each new peak restarts the timer.";
             if (h.action==Toggle && h.id==emphasisOn)
                 next=L"Emphasis    ·    Click to compare with and without the two shelves. Drive and both EQs keep their settings.";
@@ -844,30 +853,32 @@ private:
         a.text(L"IN",ioScale.x-40,inY-10,34,20,11,dim,true,false);
         a.text(L"OUT",ioScale.x-40,outY-10,34,20,11,dim,true,false);
         ruler(a,ioScale,outY);
-        a.text(controller->isZeroLatency()?L"ZERO LATENCY":L"DRIVE / CLIP OVERSAMPLING",533,6,232,20,10.5f,dim,true);
-        if (controller->isZeroLatency()) {
-            a.box(533,29,232,31,panel,edge,10);
-            a.text(L"0 samples   ·   1× live and render",533,29,232,31,12,mint,true);
-        } else for (int i=0;i<2;++i) {
+        a.text(L"DRIVE / CLIP OVERSAMPLING",529,6,190,20,10.5f,zero?muted:dim,true);
+        for (int i=0;i<2;++i) {
             int id=i?renderOS:liveOS;
-            float x=i?645:533,w=i?120:106;
+            float x=i?618:529,w=i?101:84;
             a.box(x,29,w,31,panel,edge,10);
             const wchar_t* rates[]={L"Off",L"2×",L"4×",L"8×"};
             Str label=i?L"Render  ":L"Live  ";
-            a.text(label+rates[int(plain(id,v[id]))]+L"  ▾",x,29,w,31,12,white,true);
-            zone(Menu,id,x,29,w,31);
+            a.text(label+(zero?L"1×":rates[int(plain(id,v[id]))])+(zero?L"":L"  ▾"),x,29,w,31,12,zero?muted:white,true);
+            if (!zero) zone(Menu,id,x,29,w,31);
         }
-        a.text(L"ANALYZER",791,6,190,20,10.5f,dim,true);
+        a.text(zero?L"0 SAMPLES":L"40 SAMPLES",735,6,116,20,10.5f,zero?mint:dim,true);
+        a.box(735,29,116,31,zero?fade(mint,36):panel,zero?fade(mint,150):edge,10);
+        a.dot(750,44.5f,3.5f,zero?mint:muted,zero?mint:muted);
+        a.text(L"Zero Latency",757,29,89,31,12,zero?mint:dim,true);
+        zone(LatencySwitch,-1,735,29,116,31);
+        a.text(L"ANALYZER",867,6,130,20,10.5f,dim,true);
         if (!hasPlot()) {
-            a.text(L"Available in Curve view",791,29,190,31,12,muted,true);
+            a.text(L"Curve view only",867,29,130,31,12,muted,true);
         } else {
             const wchar_t* sources[]={L"Off",L"In",L"Out"};
             for (int i=0;i<3;++i) {
-                float x=791+65*i;
+                float x=867+45*i;
                 bool chosen=scope==i;
-                a.box(x,29,60,31,chosen?fade(ice,33):panel,chosen?fade(ice,120):edge,10);
-                a.text(sources[i],x,29,60,31,12.5f,chosen?ice:dim,true);
-                zone(Scope,i,x,29,60,31);
+                a.box(x,29,40,31,chosen?fade(ice,33):panel,chosen?fade(ice,120):edge,10);
+                a.text(sources[i],x,29,40,31,12.5f,chosen?ice:dim,true);
+                zone(Scope,i,x,29,40,31);
             }
         }
         bool off=v[bypass]>=.5;
@@ -1449,7 +1460,7 @@ private:
         {
             Str tip=L"Drag stages to reorder    ·    Click to add a band    ·    Hold Ctrl or scroll for Q    ·    Shift  fine    ·    Alt  axis lock    ·    Right-click a band to remove";
             if (drag.action==Grip) tip=L"Drag to resize the EQ graph. Double-click the grip to restore its default height.";
-            else if (v[bypass]>=.5) tip=L"Bypassed    ·    The original signal is passing through with latency compensation.";
+            else if (v[bypass]>=.5) tip=zero?L"Bypassed    ·    Zero added delay.":L"Bypassed    ·    The original signal is passing through with latency compensation.";
             else if (typing>=0) tip=L"Enter a value, then press Enter to apply or Esc to cancel. Use k for kilohertz.";
             else if (drag.action==Slot) tip=L"Release to place the stage in the highlighted position.";
             else if (drag.action==Dial && drag.id==fetRatio)
@@ -1468,7 +1479,7 @@ private:
             else if (isPass(bandShape(v,band(side,selection[side]))))
                 tip=L"Drag horizontally for cutoff    ·    Drag vertically or scroll for resonance    ·    Q 0.707 gives a smooth Butterworth roll-off";
             a.text(tip,20,650,922,24,11.7f,dim,false,false);
-            a.text(L"DundaStrip   0.8.0",945,650,116,24,11,muted,true);
+            a.text(L"DundaStrip   0.8.1",945,650,116,24,11,muted,true);
         }
         a.g.Restore(previous);
     }
@@ -1512,7 +1523,7 @@ private:
     }
 
     std::unique_ptr<Bitmap> layer;
-    bool dirty=true;
+    bool dirty=true, zero=false;
     IPtr<Controller> controller;
     HMODULE instance=nullptr;
     HWND window=nullptr;

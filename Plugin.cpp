@@ -19,24 +19,21 @@ namespace dundastrip {
 
 const FUID processorId(0x6CD9C06C, 0x7CFB49D1, 0xBC1C19C0, 0xFD24DF79);
 const FUID controllerId(0xDA59D661, 0xE9BF479A, 0xBDCD720F, 0x8D24926E);
-// Distinct classes keep host delay compensation fixed and leave existing sessions untouched.
-const FUID zeroProcessorId(0xFD782EE0, 0x810F4DF9, 0x96333C02, 0x59C6AEF4);
-const FUID zeroControllerId(0x32A7B1BF, 0x221A4C2A, 0xB51815DC, 0xED68414F);
-static bool fixedRateParameter(bool zeroLatency,ParamID id)
-{
-    return zeroLatency && (id==liveOS || id==renderOS);
-}
+// A private per-instance setting, deliberately outside the automation list.
+constexpr char trackingOn[]="DundaStrip.TrackingOn";
+constexpr char trackingOff[]="DundaStrip.TrackingOff";
+constexpr int32 stateVersion=12;
 constexpr char curveRateMessage[] = "DundaStrip.CurveSampleRate";
 constexpr const char* requests[]={"DundaStrip.Meters","DundaStrip.Input","DundaStrip.Output"};
 constexpr char clipMeterResponse[] = "DundaStrip.ClipMeterResponse";
 
-static bool readState(IBStream* state, Values& values)
+static bool readState(IBStream* state, Values& values,bool& zero)
 {
     if (!state)
         return false;
     IBStreamer stream(state, kLittleEndian);
     int32 version = 0;
-    if (!stream.readInt32(version) || (version<1 || version>11))
+    if (!stream.readInt32(version) || (version<1 || version>stateVersion))
         return false;
     values=defaults;
     // Older presets used fixed 2x on both nonlinear stages.
@@ -57,6 +54,10 @@ static bool readState(IBStream* state, Values& values)
             value=specs[ratio].norm(std::pow(20.,std::min(1.,value)));
         values[i]=snap(i,std::clamp(value,0.,1.));
     }
+    int32 mode=0;
+    if (version>=12 && (!stream.readInt32(mode) || (mode!=0 && mode!=1)))
+        return false;
+    zero=mode!=0;
     // Older states stored a dormant B band under each link. Capture the
     // audible settings once on import, then allow independent edits.
     for (int n=0;n<6;++n) {
@@ -79,13 +80,12 @@ static bool readState(IBStream* state, Values& values)
 
 class Processor final : public AudioEffect {
 public:
-    explicit Processor(bool zero):zeroLatency(zero),engine(zero)
+    Processor()
     {
-        setControllerClass(zero?zeroControllerId:controllerId);
+        setControllerClass(controllerId);
         store(defaults);
     }
-    static FUnknown* create(void*) { return static_cast<IAudioProcessor*>(new Processor(false)); }
-    static FUnknown* createZero(void*) { return static_cast<IAudioProcessor*>(new Processor(true)); }
+    static FUnknown* create(void*) { return static_cast<IAudioProcessor*>(new Processor); }
 
     tresult PLUGIN_API initialize(FUnknown* context) override
     {
@@ -113,7 +113,7 @@ public:
 
     uint32 PLUGIN_API getLatencySamples() override
     {
-        return zeroLatency?0:latency;
+        return zeroLatency.load()?0:latency;
     }
 
     uint32 PLUGIN_API getTailSamples() override
@@ -124,6 +124,13 @@ public:
     tresult PLUGIN_API notify(IMessage* message) override
     {
         if (message && message->getMessageID()) {
+            const auto* id=message->getMessageID();
+            const bool zero=std::strcmp(id,trackingOn)==0;
+            if (zero || std::strcmp(id,trackingOff)==0) {
+                // Publish the new delay before the controller asks the host to query it.
+                zeroLatency.store(zero);
+                return sendMessageID(zero?trackingOn:trackingOff);
+            }
             for (int mode=scopeOff;mode<=scopeOut;++mode) {
                 if (std::strcmp(message->getMessageID(),requests[mode])!=0) continue;
                 if (auto reply = owned(allocateMessage())) {
@@ -189,23 +196,26 @@ public:
             return kInvalidArgument;
         IBStreamer stream(state, kLittleEndian);
         const auto values = snapshot();
-        return stream.writeInt32(11) && stream.writeDoubleArray(values.data(), parameterCount)
+        return stream.writeInt32(stateVersion) && stream.writeDoubleArray(values.data(), parameterCount)
+            && stream.writeInt32(zeroLatency.load()?1:0)
             ? kResultOk : kResultFalse;
     }
 
     tresult PLUGIN_API setState(IBStream* state) override
     {
         Values values;
-        if (!readState(state, values))
+        bool zero;
+        if (!readState(state,values,zero))
             return kResultFalse;
         store(values);
+        zeroLatency.store(zero);
         return kResultOk;
     }
 
     tresult PLUGIN_API process(ProcessData& data) override
     {
         auto values = snapshot();
-        Automation automation(data.inputParameterChanges,zeroLatency);
+        Automation automation(data.inputParameterChanges);
         if (data.numSamples <= 0 || data.numInputs == 0 || data.numOutputs == 0) {
             automation.apply(data.numSamples, values, parameters);
             return kResultOk;
@@ -243,7 +253,7 @@ private:
         static constexpr auto noOffset=std::numeric_limits<int32>::max();
         int32 nextOffset=noOffset;
 
-        Automation(IParameterChanges* changes,bool zeroLatency)
+        explicit Automation(IParameterChanges* changes)
         {
             if (!changes)
                 return;
@@ -252,7 +262,7 @@ private:
                 auto* queue = changes->getParameterData(i);
                 if (!queue) continue;
                 const auto id=queue->getParameterId();
-                if (id>=parameterCount || retired(id) || fixedRateParameter(zeroLatency,id)) continue;
+                if (id>=parameterCount || retired(id)) continue;
                 auto& point=points[count];
                 point={queue,id,0,0,0.};
                 point.next();
@@ -296,6 +306,8 @@ private:
         _mm_setcsr(csr | 0x8040); // Flush denormals just for this block.
         engine.peaks={};
         const bool offline=data.processMode==kOffline || processSetup.processMode==kOffline;
+        // Only the processing thread touches the engine during playback.
+        engine.setLatencyMode(zeroLatency.load(),values,offline);
         engine.set(values,offline);
         const int capture=analyzer.beginBlock();
         for (int i = 0; i < data.numSamples; ++i) {
@@ -345,10 +357,10 @@ private:
     void store(const Values& values)
     {
         for (unsigned i = 0; i < parameterCount; ++i)
-            parameters[i].store(fixedRateParameter(zeroLatency,i)?0.:values[i], std::memory_order_relaxed);
+            parameters[i].store(values[i],std::memory_order_relaxed);
     }
 
-    const bool zeroLatency;
+    std::atomic<bool> zeroLatency{false};
     Engine engine;
     Analyzer analyzer;
     std::atomic<double> analysisRate{48000};
@@ -392,9 +404,7 @@ tresult PLUGIN_API Controller::initialize(FUnknown* context)
         String128 title{}, unit{}, text{};
         UString(title,128).fromAscii(spec.title.c_str());
         UString(unit,128).fromAscii(spec.unit.c_str());
-        if (fixedRateParameter(zeroLatency,i))
-            parameters.addParameter(title,nullptr,0,0,ParameterInfo::kIsHidden|ParameterInfo::kIsReadOnly,i);
-        else if (retired(i))
+        if (retired(i))
             parameters.addParameter(title,nullptr,1,defaults[i],ParameterInfo::kIsHidden|ParameterInfo::kIsReadOnly,i);
         else if (i==bypass)
             parameters.addParameter(title,nullptr,1,0,ParameterInfo::kCanAutomate|ParameterInfo::kIsBypass,i);
@@ -412,8 +422,29 @@ tresult PLUGIN_API Controller::initialize(FUnknown* context)
     return kResultOk;
 }
 
+void Controller::toggleLatency()
+{
+    sendMessageID(zeroLatency?trackingOff:trackingOn);
+}
+
+void Controller::latencyChanged(bool zero,bool userEdit)
+{
+    if (zeroLatency==zero) return;
+    zeroLatency=zero;
+    if (componentHandler) componentHandler->restartComponent(kLatencyChanged);
+    if (userEdit) setDirty(true);
+}
+
 tresult PLUGIN_API Controller::notify(IMessage* message)
 {
+    if (message && message->getMessageID()) {
+        const auto* id=message->getMessageID();
+        const bool zero=std::strcmp(id,trackingOn)==0;
+        if (zero || std::strcmp(id,trackingOff)==0) {
+            latencyChanged(zero,true);
+            return kResultOk;
+        }
+    }
     if (message && message->getMessageID() && std::strcmp(message->getMessageID(), clipMeterResponse) == 0) {
         double peak = 0.0;
         if (auto* attributes = message->getAttributes()) {
@@ -474,17 +505,19 @@ MeterReading Controller::pollMeters(int mode)
 tresult PLUGIN_API Controller::setComponentState(IBStream* state)
 {
     Values values;
-    if (!readState(state, values))
+    bool zero;
+    if (!readState(state,values,zero))
         return kResultFalse;
     for (unsigned i=0;i<parameterCount;++i)
-        EditController::setParamNormalized(i,fixedRateParameter(zeroLatency,i)?0.:values[i]);
+        EditController::setParamNormalized(i,values[i]);
+    latencyChanged(zero,false);
     return kResultOk;
 }
 
 tresult PLUGIN_API Controller::setParamNormalized(ParamID id,ParamValue value)
 {
     if (id>=parameterCount || !std::isfinite(value)) return kInvalidArgument;
-    if (retired(id) || fixedRateParameter(zeroLatency,id)) return kResultFalse;
+    if (retired(id)) return kResultFalse;
     return EditController::setParamNormalized(id,snap(id,std::clamp(value,0.,1.)));
 }
 
@@ -492,13 +525,8 @@ tresult PLUGIN_API Controller::setParamNormalized(ParamID id,ParamValue value)
 
 BEGIN_FACTORY_DEF("DundasDSP", "", "")
 DEF_CLASS2(INLINE_UID_FROM_FUID(dundastrip::processorId), PClassInfo::kManyInstances, kVstAudioEffectClass,
-           "DundaStrip", Vst::kDistributable, "Fx|Channel Strip", "0.8.0", kVstVersionString,
+           "DundaStrip", Vst::kDistributable, "Fx|Channel Strip", "0.8.1", kVstVersionString,
            dundastrip::Processor::create)
 DEF_CLASS2(INLINE_UID_FROM_FUID(dundastrip::controllerId), PClassInfo::kManyInstances, kVstComponentControllerClass,
-           "DundaStrip Controller", 0, "", "0.8.0", kVstVersionString, dundastrip::Controller::create)
-DEF_CLASS2(INLINE_UID_FROM_FUID(dundastrip::zeroProcessorId), PClassInfo::kManyInstances, kVstAudioEffectClass,
-           "DundaStrip Zero Latency", Vst::kDistributable, "Fx|Channel Strip", "0.8.0", kVstVersionString,
-           dundastrip::Processor::createZero)
-DEF_CLASS2(INLINE_UID_FROM_FUID(dundastrip::zeroControllerId), PClassInfo::kManyInstances, kVstComponentControllerClass,
-           "DundaStrip Zero Controller", 0, "", "0.8.0", kVstVersionString, dundastrip::Controller::createZero)
+           "DundaStrip Controller", 0, "", "0.8.1", kVstVersionString, dundastrip::Controller::create)
 END_FACTORY

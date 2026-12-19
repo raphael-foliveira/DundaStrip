@@ -905,7 +905,7 @@ struct Chain {
 };
 
 class Engine {
-    const bool zeroLatency;
+    bool zeroLatency;
     Values processingValues(Values v) const {
         if (zeroLatency) v[liveOS]=v[renderOS]=0;
         return v;
@@ -980,7 +980,15 @@ public:
         rate=sr;
         smooth=1-std::exp(-8/(.005*rate));
         duration=std::max(80,int(rate*.012));
-        if (!zeroLatency) fir.prepare();
+        // The host can switch modes without calling prepare again.
+        fir.prepare();
+    }
+    void setLatencyMode(bool zero,const Values& v,bool render)
+    {
+        if (zero==zeroLatency) return;
+        // Never blend two paths with different delays or reuse stale FIR history.
+        zeroLatency=zero;
+        reset(v,render);
     }
     void reset(const Values& v,bool render=false)
     {
