@@ -1792,7 +1792,7 @@ private:
             else if (isPass(bandShape(v,band(side,selection[side]))))
                 tip=L"Drag horizontally for cutoff    ·    Drag vertically or scroll for resonance    ·    Q 0.707 gives a smooth Butterworth roll-off";
             a.text(tip,20,650,922,24,11.7f,dim,false,false);
-            a.text(L"DundaStrip   0.10.1",1073,650,120,24,11,muted,true);
+            a.text(L"DundaStrip   0.10.2",1073,650,120,24,11,muted,true);
         }
     }
     void draw(HDC dc)

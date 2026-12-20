@@ -315,7 +315,25 @@ inline Cut shelf(double rate,bool treble,double pos,double knob)
     auto blend=[](Shelf a,Shelf b,double w)->Shelf {
         return {a.db+w*(b.db-a.db),a.corner+w*(b.corner-a.corner),a.damping+w*(b.damping-a.damping)};
     };
-    auto at=[&](int i){return blend(table[i][j],table[i][j+1],t);};
+    auto at=[&](int i) {
+        const auto& points=table[i];
+        // The measured high shelf jumps at +/-16 dB. Bridge 15 to 17 dB
+        // with a cubic Hermite curve matching the outer linear segments.
+        // Shape the whole shelf before inverting it for cuts.
+        constexpr int left=8, right=11;
+        if (treble && amount>travel[left] && amount<travel[right]) {
+            constexpr double span=travel[right]-travel[left];
+            const double x=(amount-travel[left])/span;
+            auto smooth=[&](double Shelf::*field) {
+                const double a=points[left].*field, b=points[right].*field;
+                const double m0=(a-points[left-1].*field)*span/(travel[left]-travel[left-1]);
+                const double m1=(points[right+1].*field-b)*span/(travel[right+1]-travel[right]);
+                return a+(b-a)*x*x*(3-2*x)+x*(1-x)*((1-x)*m0-x*m1);
+            };
+            return Shelf{smooth(&Shelf::db),smooth(&Shelf::corner),smooth(&Shelf::damping)};
+        }
+        return blend(points[j],points[j+1],t);
+    };
     auto s=blend(at(row),at(row+1),pos*10-row);
     const double a=gain((knob<.5?-.5:.5)*s.db);
     const double f=std::sqrt(s.corner*s.damping), k=std::sqrt(a);

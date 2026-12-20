@@ -168,6 +168,8 @@ Turn on the compressor with its power button, then choose **Clean** or **FET**. 
 
 ## Updating
 
+Version 0.10.2 smooths the G high shelf around ±16 dB. Existing projects and automation retain their settings. The sound changes only when the G high shelf has more than 15 and less than 17 dB of boost or cut. The high Bell mode and all other bands are unchanged.
+
 Version 0.10.1 adds the G model and a shared E/G switch on each Console EQ. Earlier public releases recall on E with existing automation IDs. Save a copy before updating if you may need to roll back. Earlier versions cannot load the new state format.
 
 Version 0.9.0 adds twin VUs, paired stereo peak meters, colored Console EQ caps, graphite knobs and smoked amber mode buttons. The plug-in ID, parameter mapping and saved state format carry over from 0.8.2.

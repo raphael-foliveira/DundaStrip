@@ -194,6 +194,27 @@ void testAnalogue()
             v[id+consoleGain]=.5;
         }
     }
+    // Follow both directions of the G high shelf through the old 16 dB step.
+    for (double rate:{32000.,44100.,48000.,88200.,96000.,192000.}) {
+        for (int i=0;i<=20;++i) {
+            const double freq=std::min(16000.,rate*.45);
+            auto shelfDb=[&](double db) {
+                auto pair=pinkEq::shelf(rate,true,i/20.,.5+db/40.);
+                return responseDb(pair[0],rate,freq)+responseDb(pair[1],rate,freq);
+            };
+            double prev=shelfDb(14.9);
+            for (int k=1491;k<=1710;++k) {
+                const double g=k*.01, boost=shelfDb(g);
+                check(boost>=prev && boost-prev<.065,"G high shelf smooth gain sweep");
+                check(std::abs(boost+shelfDb(-g))<1.e-6,"G high shelf reciprocal cut");
+                prev=boost;
+            }
+            for (double g:{15.,17.}) {
+                const double bend=shelfDb(g-.001)+shelfDb(g+.001)-2*shelfDb(g);
+                check(std::abs(bend)<.00001,"G high shelf matched slopes");
+            }
+        }
+    }
     struct PinkPoint { int band; bool bell; double knob,hz,target; };
     for(auto pt:{PinkPoint{0,false,.7,200,3.66},PinkPoint{0,false,1,4000,-.81},
                  PinkPoint{1,false,1,500,17.98},PinkPoint{2,false,1,2000,21.6},
