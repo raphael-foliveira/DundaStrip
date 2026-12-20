@@ -81,7 +81,7 @@ All four bands start at 0 dB. Turn a mid-band Q knob left for a narrower bell (u
 
 E approximates the Black EQ in bx_console SSL 4000 E. G is a hybrid. Its shelves and mid bands use measurements of the Pink EQ in bx_console SSL 4000 G. Its outer bells use measurements of bx_console SSL 9000 J mapped to the G frequency and gain scales. Below 40 Hz, the low bell extends the shape measured at 40 Hz. Treat the readouts as console markings. The measured peak frequency and gain can differ from the markings, and the curves change shape with gain. The models cover the EQ response only. They add no console noise, distortion or channel variation and run without bx_console.
 
-At 48 kHz, a comparison of the two VST3s across 200 single-band settings measured a 0.13 dB RMS difference in magnitude response, with a maximum sampled difference of 1.02 dB. The test compared low-level impulse responses against each plug-in's flat response at 162 log-spaced FFT bins per setting from approximately 20 Hz to 20 kHz. Filters, dynamics and added coloration were off.
+At 48 kHz, a comparison of DundaStrip E and the Black EQ in bx_console SSL 4000 E across 200 single-band settings measured a 0.13 dB RMS difference in magnitude response, with a maximum sampled difference of 1.02 dB. The test compared low-level impulse responses against each plug-in's flat response at 162 log-spaced FFT bins per setting from approximately 20 Hz to 20 kHz. Filters, dynamics and added coloration were off.
 
 ## Graphic EQ
 
