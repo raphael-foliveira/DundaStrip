@@ -376,6 +376,17 @@ private:
             case WM_KILLFOCUS: hover={}; bandSelected=false; commit(); break;
             case WM_COPY: if (bandKey('C')) return 0; break;
             case WM_PASTE: if (bandKey('V')) return 0; break;
+            case WM_SYSKEYDOWN:
+                if (w==VK_MENU && (drag.action==Node || drag.action==ConsoleNode)) return 0;
+                break;
+            case WM_SYSKEYUP: case WM_KEYUP:
+                // Release even if Alt is pressed again before the mouse moves.
+                if (w==VK_MENU && (drag.action==Node || drag.action==ConsoleNode)) {
+                    axis=0;
+                    altClickPending=false;
+                    return 0;
+                }
+                break;
             case WM_KEYDOWN:
                 if (typing>=0) {
                     if (w==VK_ESCAPE) { typing=-1; invalidate(); }
@@ -810,9 +821,9 @@ private:
                     break;
                 }
                 drag=h;
-                lastX=anchorX=x; lastY=anchorY=y;
+                lastX=x; lastY=y;
                 if (h.action==Dial && id==fetRatio) ratioPosition=112*v[id];
-                alt=altDown;
+                altClickPending=altDown;
                 ctrlDrag=ctrl; axis=0;
                 first=second=-1;
                 if (drag.action==Slot) {
@@ -946,9 +957,15 @@ private:
                 if (second>=0) controller->beginEdit(second);
                 invalidate();
             }
-            if (alt && !axis) {
-                if (std::hypot(x-anchorX,y-anchorY)<3) return;
-                axis=std::abs(x-anchorX)>std::abs(y-anchorY)?1:2;
+            // Only a gesture that began with Alt can be an Alt-click.
+            // Mid-drag locks use the next movement, independent of earlier travel.
+            if (!(GetKeyState(VK_MENU)&0x8000)) {
+                axis=0;
+                altClickPending=false;
+            } else if (!axis && (dx || dy)) {
+                if (altClickPending && std::hypot(x-lastX,y-lastY)<3) return;
+                altClickPending=false;
+                axis=std::abs(dx)>std::abs(dy)?1:2;
             }
             if (axis!=2 && dx) {
                 // The graph spans three decades. Map motion in Hz back
@@ -1009,7 +1026,7 @@ private:
             if (encode(next)!=encode(route)) edit(routing,encode(next)/719.);
             if (gateIndex(next)!=gateIndex(route)) edit(gateSlot,gateIndex(next)/6.);
         }
-        if (apply && h.action==Node && alt && !axis) {
+        if (apply && h.action==Node && altClickPending) {
             int id=band(h.stage,h.id);
             if (ctrlDrag) {
                 const auto& spec=specs[id+kind];
@@ -1017,7 +1034,7 @@ private:
             }
             else edit(id,1-v[id]);
         }
-        if (apply && h.action==ConsoleNode && alt && !axis) {
+        if (apply && h.action==ConsoleNode && altClickPending) {
             const int base=first-consoleHz;
             if (!ctrlDrag) zeroGain(base);
             else if (outerBand(h.id)) edit(base+consoleShape,1-v[base+consoleShape]);
@@ -1948,7 +1965,7 @@ private:
             else if (isPass(bandShape(v,band(side,selection[side]))))
                 tip=L"Drag horizontally for cutoff    ·    Drag vertically or scroll for resonance    ·    Q 0.707 gives a smooth Butterworth roll-off";
             a.text(tip,20,650,922,24,11.7f,dim,false,false);
-            a.text(L"DundaStrip   0.11.0",1073,650,120,24,11,muted,true);
+            a.text(L"DundaStrip   0.11.1",1073,650,120,24,11,muted,true);
         }
     }
     void draw(HDC dc)
@@ -2072,8 +2089,8 @@ private:
     Route route{};
     int dest=0,side=0,selection[2]{},first=-1,second=-1;
     int typing=-1,axis=0;
-    bool alt=false,ctrlDrag=false;
-    float lastX=0,lastY=0,anchorX=0,anchorY=0;
+    bool altClickPending=false,ctrlDrag=false;
+    float lastX=0,lastY=0,anchorY=0;
     double ratioPosition=0;
     Str typed,hint;
 };

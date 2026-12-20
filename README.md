@@ -72,7 +72,7 @@ Drag a colored point horizontally for frequency and vertically for gain. The hig
 
 - On either mid band, hold Ctrl during a drag to change Q. Drag up or scroll up on a point to narrow the bell. Release Ctrl to resume changing gain. The symbols beside each Q knob show narrow on the left and wide on the right.
 - In either model, click **Bell** on a low or high band to toggle the shape. A lit button selects a bell. When the light is off, the band is a shelf. Ctrl+Alt-clicking the point also toggles Bell.
-- Ctrl-scroll a point for gain. Hold Shift for precision or start a drag with Alt to lock the first axis moved. Double-click a point to type frequency, then press Tab for gain and, where available, Q.
+- Ctrl-scroll a point for gain. Hold Shift for precision. Hold Alt at any time during a drag to lock the next direction of movement. Release Alt to move freely again. Double-click a point to type frequency, then press Tab for gain and, where available, Q.
 - Right-click or Alt-click a point, knob, or band label to reset that band’s gain to 0 dB. Its frequency, Q and Bell setting stay in place, and the point stays available for dragging. Use the EQ power button to bypass the whole stage.
 
 **Graphic** and **Console** select the processing model. Each stage stores both sets of controls and uses only the selected one. Graphic restores the editable six-band EQ. Visible curves share the strip's input or output spectrum. Analysis pauses when only knobs are visible.
@@ -106,7 +106,7 @@ At 12, 18 or 24 dB/octave, drag the point up or down to adjust resonance (Q 0.25
 | Press or release Ctrl during a drag | On bells and shelves, hold Ctrl for vertical Q changes, release it for gain. Frequency remains horizontal and the mouse can stay down |
 | Wheel on a point / Ctrl-wheel | Q / gain. Both adjust Q on high-pass and low-pass bands |
 | Hold Shift | Fine adjustment |
-| Hold Alt while starting a point drag | Lock to the first axis moved |
+| Hold Alt at any point during a drag | Lock to the next direction of movement. Release Alt to move freely again |
 | Alt-click / Ctrl+Alt-click a point | Bypass the band / cycle through all five shapes |
 | Right-click a point or use Delete | Disable that band. Its numbered slot retains the settings |
 | Click or click-drag empty graph space | Use the first disabled slot. The initial click determines the shape |

@@ -342,6 +342,60 @@ int wmain(int argc,wchar_t** argv)
             render();
         };
         auto point=[&](int x,int y){SendMessageW(child,WM_MOUSEMOVE,0,MAKELPARAM(x,y));};
+        // Keep the mouse down while pressing, releasing and rearming Alt.
+        for (bool console:{false,true}) {
+            auto patch=defaults;
+            patch[bOn]=0;
+            patch[eqModeA]=console;
+            const int base=console?consoleBand(0,1):band(0,0);
+            const int freq=base+(console?int(consoleHz):int(hz));
+            const int gainId=base+(console?int(consoleGain):int(db));
+            const int widthId=base+(console?int(consoleShape):int(q));
+            patch[base]=1;
+            patch[freq]=.5;
+            recall(patch);
+            if (console) click(850,175);
+            const int x=std::lround(70+958*std::log10(plain(freq,.5)/20)/3);
+            auto alt=[&](bool held) {
+                BYTE keys[256]{};
+                GetKeyboardState(keys);
+                keys[VK_MENU]=keys[VK_LMENU]=held?0x80:0;
+                SetKeyboardState(keys);
+                SendMessageW(child,held?WM_SYSKEYDOWN:WM_SYSKEYUP,VK_MENU,0);
+            };
+            auto move=[&](int dx,int dy,WPARAM flags=0) {
+                SendMessageW(child,WM_MOUSEMOVE,MK_LBUTTON|flags,MAKELPARAM(x+dx,388+dy));
+            };
+            beginDrag(x,388);
+            move(45,-3);
+            const double f=val(freq),g=val(gainId),w=val(widthId);
+            require(f>.5 && g>.5,"free movement before Alt");
+            alt(true);
+            move(46,-9);
+            const double locked=val(gainId);
+            require(val(freq)==f && locked>g,"Alt follows new vertical motion");
+            move(75,-12,MK_CONTROL);
+            require(val(freq)==f && val(gainId)==locked && val(widthId)!=w,"Ctrl Q under vertical lock");
+            alt(false);
+            alt(true);
+            move(84,-14);
+            const double shifted=val(freq);
+            require(shifted>f && val(gainId)==locked,"Alt re-locks horizontally without intervening motion");
+            move(84,12);
+            require(val(gainId)==locked,"horizontal lock ignores vertical movement");
+            alt(false);
+            move(86,10);
+            require(val(freq)>shifted && std::abs(plain(gainId,val(gainId))-plain(gainId,locked)-2./7)<1.e-6,
+                    "releasing Alt never replays discarded movement");
+            const double endGain=val(gainId);
+            alt(true);
+            move(87,10);
+            SendMessageW(child,WM_LBUTTONUP,0,MAKELPARAM(x+87,398));
+            alt(false);
+            require(val(base)==1 && val(gainId)==endGain,"late Alt cannot trigger Alt-click");
+            if (console) click(850,175);
+        }
+        recall(defaults);
         auto p=defaults;
         p[bOn]=0;
         recall(p);
