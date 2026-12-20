@@ -2,6 +2,9 @@
 #include "Params.h"
 #include "DriveModels.h"
 #include "LevelMeter.h"
+#include "PinkCalibration.h"
+#include "BellCalibration.h"
+#include <complex>
 #include <initializer_list>
 
 namespace dundastrip {
@@ -253,6 +256,138 @@ inline Cut sections(const Values& v,int id,int n,double rate)
     return {peak(rate,f,sign*g,width),{}};
 }
 } // namespace consoleEq
+
+namespace pinkEq {
+using consoleEq::interpolate;
+using Complex=std::complex<double>;
+struct Roots { Complex main, correction; };
+
+// Map a continuous pole or zero to a pair inside the unit circle. With
+// x=sin²(pi*f/fs), approximate 4*tan²(pi*f/(2*fs)) by x(1-ax)/(1-bx+cx²).
+// Match at 0.20, 0.36 and 0.46 fs to keep broad bells open at the top
+// without oversampling the signal or adding latency.
+inline Roots mapRoot(Complex root)
+{
+    constexpr double a=.8131295476201039,b=1.3213914510539886,c=.3755461421142894;
+    const auto t=-root*root;
+    const auto u=1.+b*t;
+    const auto h=(u+std::sqrt(u*u-4.*t*(a+c*t)))*.5;
+    const auto x=t/h, inv=(a+c*t)/h;
+    // Solve z+1/z = 2-4x. Using reciprocal x for the second root
+    // avoids a singularity when the leading quadratic term vanishes.
+    auto z=1.-2.*x+2.*std::sqrt(x*(x-1.));
+    if (std::norm(z)>1.) z=1./z;
+    auto z2=inv/(inv-2.-2.*std::sqrt(1.-inv));
+    return {z,z2};
+}
+
+// Factor s² + damping*s + f² into two real digital sections.
+inline std::array<Pair,2> factors(double rate,double f,double damping)
+{
+    const double half=damping*.5, scale=pi/rate;
+    const auto delta=std::sqrt(Complex(half*half-f*f,0));
+    auto u=mapRoot((-half-delta)*scale);
+    auto v=mapRoot((-half+delta)*scale);
+    auto pair=[](Complex x,Complex y)->Pair { return {-(x+y).real(),(x*y).real()}; };
+    return {pair(u.main,v.main),pair(u.correction,v.correction)};
+}
+inline Cut design(double rate,double fz,double dz,double fp,double dp,double dc)
+{
+    const auto num=factors(rate,fz,dz),den=factors(rate,fp,dp);
+    Cut result{};
+    for (int i=0;i<2;++i) {
+        const auto& n=num[i];
+        const auto& d=den[i];
+        const double k=(i?1.:dc)*(1+d[0]+d[1])/(1+n[0]+n[1]);
+        result[i]={k,n[0]*k,n[1]*k,d[0],d[1]};
+    }
+    return result;
+}
+
+inline Cut shelf(double rate,bool treble,double pos,double knob)
+{
+    const double amount=std::abs(2*knob-1);
+    const auto& table=treble?high:low;
+    const int row=std::min(9,int(pos*10));
+    int j=0;
+    while (j<13 && amount>travel[j+1]) ++j;
+    const double t=(amount-travel[j])/(travel[j+1]-travel[j]);
+    auto blend=[](Shelf a,Shelf b,double w)->Shelf {
+        return {a.db+w*(b.db-a.db),a.corner+w*(b.corner-a.corner),a.damping+w*(b.damping-a.damping)};
+    };
+    auto at=[&](int i){return blend(table[i][j],table[i][j+1],t);};
+    auto s=blend(at(row),at(row+1),pos*10-row);
+    const double a=gain((knob<.5?-.5:.5)*s.db);
+    const double f=std::sqrt(s.corner*s.damping), k=std::sqrt(a);
+    // The shared damping term creates the shallow opposite lobe before
+    // the shelf. Invert the frequency variable for the treble circuit.
+    if (treble) return design(rate,1.e6/(f*k),1.e6/(s.corner*a),1.e6*k/f,1.e6*a/s.corner,1.);
+    return design(rate,f*k,s.damping,f/k,s.damping,a*a);
+}
+// Interpolate the reference's piecewise-linear panel legends. Its gain
+// control is asymmetric, and its frequency taper differs from the G panel.
+template<size_t N> inline double position(double value,const double (&marks)[N])
+{
+    size_t i=0;
+    while (i+2<N && value>marks[i+1]) ++i;
+    return std::clamp((i+(value-marks[i])/(marks[i+1]-marks[i]))/(N-1),0.,1.);
+}
+
+inline Cut bell(double rate,bool treble,double hz,double db)
+{
+    static constexpr double bassHz[]={40,50,60,110,160,230,300,350,400,500,600};
+    static constexpr double airHz[]={1500,1750,2000,3500,5000,7500,10000,12500,15000,18500,22000};
+    static constexpr double bassDb[]={-18,-14,-9,-6,-3,0,3,6,9,14,18};
+    static constexpr double airDb[]={-20,-17,-12,-7,-3,0,3,6,9,15,20};
+    const double pos=position(hz,treble?airHz:bassHz);
+    const double raw=interpolate(position(db,treble?airDb:bassDb),treble?hfTaper:lfTaper);
+    const double x=std::abs(raw)*.05;
+    auto eval=[&](const double (&c)[4]) {return c[0]+x*(c[1]+x*(c[2]+x*c[3]));};
+    auto lookup=[&](const auto& table) {
+        size_t i=0;
+        while (i+2<std::size(table) && table[i+1].position<pos) ++i;
+        const auto& l=table[i];
+        const auto& r=table[i+1];
+        const double t=(pos-l.position)/(r.position-l.position);
+        auto blend=[&](const auto& a,const auto& b) {return (1-t)*eval(a)+t*eval(b);};
+        return std::array<double,3>{blend(l.period,r.period),blend(l.levelScale,r.levelScale),
+                                    blend(l.width,r.width)};
+    };
+    auto point=lookup(treble?hf48:lf48);
+    if (treble) {
+        const auto highRate=lookup(hf96);
+        const double t=std::clamp((4.-std::pow(96000./rate,2))/3.,-.5,1.33);
+        for (int i=0;i<3;++i) point[i]+=t*(highRate[i]-point[i]);
+    }
+    // Below the J's 40 Hz end stop, translate its lowest bell downward.
+    const double f=1000./point[0]*std::min(1.,hz/40.);
+    const double a=gain(raw*point[1]*.5);
+    return design(rate,f,f*a/point[2],f,f/(a*point[2]),1.);
+}
+
+inline Cut sections(const Values& v,int side,int n,double rate)
+{
+    const int id=consoleBand(side,n);
+    const double knob=v[id+consoleGain],pos=v[id+consoleHz];
+    if (knob==.5) return {};
+    if (outerBand(n)) {
+        if (v[id+consoleShape]<.5) return shelf(rate,n==3,pos,knob);
+        return bell(rate,n==3,plain(id+consoleHz,pos),(2*knob-1)*consoleLimit(n,true));
+    }
+    const bool lm=n==1;
+    const double q=v[id+consoleShape];
+    const double db=interpolate(knob,lm?lmGain:hmGain);
+    const double trim=interpolate(q,lm?lmTrim:hmTrim);
+    const double actual=db+trim*std::tanh(db/8);
+    const double width=interpolate(knob,lm?lmWidth:hmWidth)*interpolate(q,lm?lmScale:hmScale);
+    // The centre moves with the amount of boost or cut.
+    const double lo=interpolate(pos,lm?lmCentre:hmCentre),hi=interpolate(pos,lm?lmLimit:hmLimit);
+    const double amount=(std::abs(db)-(lm?3.44:3.17))/(lm?17.53:18.44);
+    const double f=lo+(hi-lo)*(.23*amount+.77*amount*amount);
+    const double a=gain(actual*.5);
+    return design(rate,f,f*a/width,f,f/(width*a),1.);
+}
+} // namespace pinkEq
 inline double compressionDb(double over,double slope,double width)
 {
     if (over<=-.5*width) return 0;
@@ -445,15 +580,17 @@ struct Settings {
                 hasFilters[i]=!c[0].isIdentity() || !c[1].isIdentity();
             }
             const bool graphic=v[eqModeA+i]<.5;
-            const bool modelChanged=changed({eqModeA+i});
+            const bool pink=!graphic && v[consoleModelA+i]>=.5;
+            const bool modelChanged=changed({eqModeA+i,consoleModelA+i});
             bool nonFlat=false;
             for (int n=0;n<6;++n) {
                 const int g=band(i,n), c=consoleBand(i,n);
                 const int offset=4+eqSize*i+2*n;
                 if (modelChanged || (graphic ? changed({g,g+kind,g+hz,g+db,g+q,slopeId(g)})
-                                               : n<4 && changed({c+consoleGain,c+consoleHz,c+consoleShape}))) {
+                    : n<4 && changed({c+consoleGain,c+consoleHz,c+consoleShape}))) {
                     auto pair=graphic ? bandSections(v,g,rate)
-                        : n<4 ? consoleEq::sections(v,c,n,rate) : Cut{};
+                        : n>=4 ? Cut{} : pink ? pinkEq::sections(v,i,n,rate)
+                                               : consoleEq::sections(v,c,n,rate);
                     sections[offset]=pair[0];
                     sections[offset+1]=pair[1];
                 }

@@ -62,7 +62,7 @@ enum Param {
     gateHold, emphasisGain, emphasisHz, emphasisOn, bandSlopes,
     eqModeA=bandSlopes+12, eqModeB, consoleBands,
     compMode=consoleBands+32, fetInput, fetRatio, fetAttack, fetRelease, fetMix, fetOutput,
-    parameterCount
+    consoleModelA, consoleModelB, parameterCount
 };
 // The four old automation positions (0, 1/3, 2/3, 1) still round to
 // Line, Tube, Soft and Hard respectively on the six-position scale.
@@ -73,9 +73,14 @@ constexpr int consoleBand(int side,int n) { return consoleBands+(side*4+n)*4; }
 constexpr bool outerBand(int n) { return n==0 || n==3; }
 constexpr int powerId(int module) { return module==Gate ? gateOn : hpOn+module; }
 constexpr bool isConsoleParam(unsigned id) { return id>=consoleBands && id<compMode; }
+constexpr int consoleIndex(int id) { return (id-consoleBands)/4; }
+constexpr bool isConsoleGain(unsigned id) {
+    return isConsoleParam(id) && (id-consoleBands)%4==consoleGain;
+}
+constexpr double consoleLimit(int n,bool pink) { return !pink?15.:n==0?18.:n==3?20.:22.; }
 constexpr bool retired(unsigned id) {
     return (id>=legacyLinks && id<bands) ||
-           (isConsoleParam(id) && (id-consoleBands)%4==legacyConsoleOn);
+           (id>=consoleBands && id<compMode && (id-consoleBands)%4==legacyConsoleOn);
 }
 enum Field { enabled, kind, hz, db, q };
 // Preserve the original normalized shape values (0, 0.5, 1) in host automation.
@@ -224,6 +229,7 @@ inline const auto specs = [] {
     };
     for (int side:{0,1}) {
         choice(eqModeA+side,side?"EQ B mode":"EQ A mode",{"Graphic","Console"});
+        choice(consoleModelA+side,side?"EQ B console model":"EQ A console model",{"E Black","G Pink"});
         for (int n=0;n<4;++n) {
             const char* names[]={"LF","LMF","HMF","HF"};
             auto prefix=std::string(side?"B Console ":"A Console ")+names[n]+" ";
@@ -241,6 +247,20 @@ inline const auto specs = [] {
     }
     return s;
 }();
+// Both models use the same normalized controls. Only the gain scale changes.
+inline const Spec& controlSpec(int id,bool pink)
+{
+    if (!pink || !isConsoleGain(id)) return specs[id];
+    static const auto scales=[] {
+        std::array<Spec,4> gains;
+        for (int n=0;n<4;++n) {
+            const double limit=consoleLimit(n,true);
+            gains[n]={"G gain","dB",-limit,limit,0};
+        }
+        return gains;
+    }();
+    return scales[consoleIndex(id)%4];
+}
 inline const Values defaults=[] {
     Values v{};
     for (int i=0;i<parameterCount;++i) v[i]=specs[i].norm(specs[i].initial);

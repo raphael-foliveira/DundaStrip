@@ -49,7 +49,18 @@ Use EQ A and EQ B for broader tone shaping. For example, cut a boxy resonance be
 
 ## Console EQ
 
-Select **Console** on either EQ to use its four-band controls. Moving an EQ in the signal chain keeps its controls on the same side of the editor.
+Select **Console** on either EQ. Click the **E** or **G** button beside **Curve** to switch models. Each EQ has its own switch. Frequency, Q, Bell selections and gain knob positions stay put. Edits you make in G also apply when you switch back to E. Graphic keeps a separate set of controls.
+
+**E Black** is the original Console EQ. **G Pink** has a black low band and a pink high band. Its shelves dip slightly before a boost and rise before a cut. Switch either outer band to Bell to work on the bass or treble without using a mid band.
+
+The gain scales differ. For example, a low-band knob halfway from zero to full boost reads +7.5 dB in E and +9 dB in G. The readouts and graph follow the selected model.
+
+| Band | Frequency | E gain | G gain | Shape |
+| --- | --- | --- | --- | --- |
+| Low | 30–450 Hz | ±15 dB | ±18 dB | Shelf or bell |
+| Low mid | 200 Hz–2.5 kHz | ±15 dB | ±22 dB | Bell with variable Q |
+| High mid | 600 Hz–7 kHz | ±15 dB | ±22 dB | Bell with variable Q |
+| High | 1.5–16 kHz | ±15 dB | ±20 dB | Shelf or bell |
 
 ![Two independent four-band Console EQs on either side of Drive](Console.png)
 
@@ -60,22 +71,15 @@ Click **Curve** on either panel to inspect and edit its four bands. The solid li
 Drag a colored point horizontally for frequency and vertically for gain. The highlighted area shows the band's limits. Points follow the console markings, so they can sit away from the measured response. Select **LF**, **LMF**, **HMF** or **HF** to bring a point to the front and adjust its matching knobs above the graph.
 
 - On either mid band, hold Ctrl during a drag to change Q. Drag up or scroll up on a point to narrow the bell. Release Ctrl to resume changing gain. The symbols beside each Q knob show narrow on the left and wide on the right.
-- On the low and high bands, click **Bell** to toggle the shape. A lit button selects a bell. When the light is off, the band is a shelf. Ctrl+Alt-clicking the point also toggles Bell.
+- In either model, click **Bell** on a low or high band to toggle the shape. A lit button selects a bell. When the light is off, the band is a shelf. Ctrl+Alt-clicking the point also toggles Bell.
 - Ctrl-scroll a point for gain. Hold Shift for precision or start a drag with Alt to lock the first axis moved. Double-click a point to type frequency, then press Tab for gain and, where available, Q.
 - Right-click or Alt-click a point, knob, or band label to reset that band’s gain to 0 dB. Its frequency, Q and Bell setting stay in place, and the point stays available for dragging. Use the EQ power button to bypass the whole stage.
 
 **Graphic** and **Console** select the processing model. Each stage stores both sets of controls and uses only the selected one. Graphic restores the editable six-band EQ. Visible curves share the strip's input or output spectrum. Analysis pauses when only knobs are visible.
 
-| Band | Frequency scale | Shape |
-| --- | --- | --- |
-| Low · black | 30–450 Hz | Shelf or bell |
-| Low mid · blue | 200 Hz–2.5 kHz | Bell with variable Q |
-| High mid · green | 600 Hz–7 kHz | Bell with variable Q |
-| High · red | 1.5–16 kHz | Shelf or bell |
+All four bands start at 0 dB. Turn a mid-band Q knob left for a narrower bell (up to Q 3) or right for a broader one (down to Q 0.5). Drag a knob or its value, hold Shift for fine changes, Ctrl-click to reset, or double-click to type. Tab advances through the numeric controls.
 
-All four bands start at 0 dB. The gain knobs span ±15 dB. Turn a mid-band Q knob left for a narrower bell (up to Q 3) or right for a broader one (down to Q 0.5). Drag a knob or its value, hold Shift for fine changes, Ctrl-click to reset, or double-click to type. Tab advances through the numeric controls.
-
-The Console model uses measurements of the Black EQ in bx_console SSL 4000 E. Treat the readouts as console markings. The measured peak frequency and gain can differ from the markings, and the curves change shape with gain. The model covers the EQ response only. It adds no console noise, distortion or channel variation and runs without bx_console.
+E approximates the Black EQ in bx_console SSL 4000 E. G is a hybrid. Its shelves and mid bands use measurements of the Pink EQ in bx_console SSL 4000 G. Its outer bells use measurements of bx_console SSL 9000 J mapped to the G frequency and gain scales. Below 40 Hz, the low bell extends the shape measured at 40 Hz. Treat the readouts as console markings. The measured peak frequency and gain can differ from the markings, and the curves change shape with gain. The models cover the EQ response only. They add no console noise, distortion or channel variation and run without bx_console.
 
 At 48 kHz, a comparison of the two VST3s across 200 single-band settings measured a 0.13 dB RMS difference in magnitude response, with a maximum sampled difference of 1.02 dB. The test compared low-level impulse responses against each plug-in's flat response at 162 log-spaced FFT bins per setting from approximately 20 Hz to 20 kHz. Filters, dynamics and added coloration were off.
 
@@ -163,6 +167,8 @@ Turn on the compressor with its power button, then choose **Clean** or **FET**. 
 - Mono and stereo, 32-bit and 64-bit sample buffers are supported. The host saves routing and effect parameters. The editor is resizable in hosts supporting VST3 resizing.
 
 ## Updating
+
+Version 0.10.1 adds the G model and a shared E/G switch on each Console EQ. Earlier public releases recall on E with existing automation IDs. Save a copy before updating if you may need to roll back. Earlier versions cannot load the new state format.
 
 Version 0.9.0 adds twin VUs, paired stereo peak meters, colored Console EQ caps, graphite knobs and smoked amber mode buttons. The plug-in ID, parameter mapping and saved state format carry over from 0.8.2.
 

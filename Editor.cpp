@@ -363,14 +363,14 @@ private:
                             int next=id==base+q || !hasQ(v,base)?hz:id==base+hz && !isPass(bandShape(v,base))?db:q;
                             startType(base+next);
                         } else if (w==VK_TAB && isConsoleParam(id)) {
-                            int index=(id-consoleBands)/4;
-                            int base=consoleBands+index*4;
+                            int index=consoleIndex(id);
+                            int base=consoleBand(index/4,index%4);
                             int firstField=inspect[index/4]?consoleHz:consoleGain;
                             int nextField=inspect[index/4]?consoleGain:consoleHz;
                             if (id==base+firstField) startType(base+nextField);
                             else if (id==base+nextField && !outerBand(index%4)) startType(base+consoleShape);
                             else startType(consoleBand(index/4,(index+1)%4)+firstField);
-                            consoleSelection[index/4]=((typing-consoleBands)/4)%4;
+                            consoleSelection[index/4]=consoleIndex(typing)%4;
                         }
                     } else if (w==VK_BACK && !typed.empty()) { typed.pop_back(); invalidate(); }
                     return 0;
@@ -414,6 +414,10 @@ private:
     float sx() const { return float(rect.getWidth())/width; }
     float sy() const { return float(rect.getHeight())/(height+extraHeight); }
     bool analogue(int stage) const { return v[eqModeA+stage]>=.5; }
+    bool pink(int stage) const { return v[consoleModelA+stage]>=.5; }
+    const Spec& scaleFor(int id) const {
+        return controlSpec(id,isConsoleGain(id) && pink(consoleIndex(id)/4));
+    }
     bool showKnobs(int stage) const { return analogue(stage) && !inspect[stage]; }
     bool hasPlot() const { return !showKnobs(side) || (!focused && !showKnobs(1-side)); }
     static float panelX(int stage) { return 32+520*stage; }
@@ -483,7 +487,7 @@ private:
         double p=wcstod(typed.c_str(),&end);
         if (end!=typed.c_str() && std::isfinite(p)) {
             if (*end=='k'||*end=='K') p*=1000;
-            edit(id,specs[id].norm(p));
+            edit(id,scaleFor(id).norm(p));
         }
         invalidate();
     }
@@ -500,7 +504,7 @@ private:
     }
     int consoleVertical(int base,bool ctrl) const {
         if (!ctrl) return base+consoleGain;
-        return specs[base+consoleShape].consoleQ?base+consoleShape:-1;
+        return outerBand(consoleIndex(base+consoleGain)%4)?-1:base+consoleShape;
     }
     void zeroGain(int base) {
         const int p=base+consoleGain;
@@ -511,7 +515,7 @@ private:
         if (h.action==ConsoleNode || h.action==ConsolePick) return consoleBand(side,h.id);
         if (h.action==ConsoleTitle) return h.id;
         if ((h.action==Dial || h.action==Toggle) && isConsoleParam(h.id))
-            return h.id-(h.id-consoleBands)%4;
+            return consoleBand(side,consoleIndex(h.id)%4);
         return -1;
     }
     BandShape graphShape(int stage,float x,float y) const {
@@ -704,6 +708,8 @@ private:
                 next=L"Right-click or Alt-click to set this band to 0 dB and keep the other settings.";
             if (h.action==Toggle && isConsoleParam(h.id))
                 next=L"Bell on selects a bell curve. Bell off selects a shelf. Right-click or Alt-click resets gain only.";
+            if (h.action==Toggle && (h.id==consoleModelA || h.id==consoleModelB))
+                next=L"Switch E Black / G Pink    ·    Knob positions stay fixed    ·    G has wider gain ranges";
             if (h.action==EqView)
                 next=L"Switch between Curve and Knobs without changing the sound.";
             if (h.action==Graph) {
@@ -802,7 +808,7 @@ private:
                 // the node's vertical movement to the dB grid.
                 double delta=dy/(bottom-top);
                 if (pass) delta*=48/level(specs[second].high/specs[second].low);
-                if (console) delta*=ctrlDrag?-1.:48./30.;
+                if (console) delta*=ctrlDrag?-1.:24./scaleFor(second).high;
                 setValue(second,v[second]+delta);
             }
         } else if (first==fetRatio && dy) {
@@ -1155,7 +1161,14 @@ private:
             }
         }
     }
-    Str readout(int id) const { return typing==id?typed+L"│":valueText(id,v[id]); }
+    Str readout(int id) const {
+        if (typing==id) return typed+L"│";
+        if (isConsoleGain(id)) {
+            const double db=scaleFor(id).plain(v[id]);
+            return (db>0?L"+":L"")+num(db)+L" dB";
+        }
+        return valueText(id,v[id]);
+    }
 
     void spectrumPlot(Art a,int stage) {
         if (!scope || showKnobs(stage)) return;
@@ -1173,16 +1186,22 @@ private:
     }
 
     void modelButtons(Art a,int stage,float x) {
-        if (v[eqModeA+stage]>=.5) {
-            a.box(x-98,159,82,32,field,edge,8);
-            a.text(inspect[stage]?L"Knobs":L"Curve",x-98,159,82,32,12.5f,white,true);
-            zone(EqView,stage,x-98,159,82,32);
+        float w=87;
+        if (analogue(stage)) {
+            if (focused) { x=878; w=83; }
+            Color tint=pink(stage)?Color(255,145,190):white;
+            a.box(x-119,159,41,32,fade(tint,26),fade(tint,180),8);
+            a.text(pink(stage)?L"G":L"E",x-119,159,41,32,13,tint,true);
+            zone(Toggle,consoleModelA+stage,x-119,159,41,32);
+            a.box(x-70,159,63,32,field,edge,8);
+            a.text(inspect[stage]?L"Knobs":L"Curve",x-70,159,63,32,12.5f,white,true);
+            zone(EqView,stage,x-70,159,63,32);
         }
-        for (int i=0;i<2;++i,x+=89) {
+        for (int i=0;i<2;++i,x+=w+2) {
             bool active=(v[eqModeA+stage]>=.5)==bool(i);
-            keyFace(a,x,159,87,32,active);
-            a.text(i?L"Console":L"Graphic",x,159,87,32,12.5f,keyText(active),true);
-            zone(Select,eqModeA+stage,x,159,87,32,i);
+            keyFace(a,x,159,w,32,active);
+            a.text(i?L"Console":L"Graphic",x,159,w,32,12.5f,keyText(active),true);
+            zone(Select,eqModeA+stage,x,159,w,32,i);
         }
     }
     void equalizer(Art a) {
@@ -1304,12 +1323,12 @@ private:
         const int n=consoleSelection[stage],base=consoleBand(stage,n);
         for (int k=0;k<4;++k) {
             float x=focused?185+52*k:origin+37*k, w=focused?48:34;
-            Color tint=consoleColor(k);
+            Color tint=consoleColor(stage,k);
             a.box(x,y-16,w,32,n==k?fade(tint,30):back,n==k?tint:edge,8);
             a.text(names[k],x,y-16,w,32,focused?12.f:10.5f,tint,true);
             zone(ConsolePick,k,x,y-16,w,32);
         }
-        Color c=consoleColor(n);
+        Color c=consoleColor(stage,n);
         float x=focused?407:origin+150;
         for (int fieldId:{consoleGain,consoleHz,consoleShape}) {
             const int p=base+fieldId;
@@ -1338,9 +1357,9 @@ private:
         const float pxPerDb=(bottom-top)/48;
         if (drag.action==ConsoleNode && drag.stage==stage) {
             const auto& freq=specs[first];
-            const auto& gain=specs[first-consoleHz+consoleGain];
+            const auto& gain=scaleFor(first-consoleHz+consoleGain);
             float x=atHz(freq.low), y=mid-float(gain.high)*pxPerDb;
-            Color c=consoleColor(drag.id);
+            Color c=consoleColor(stage,drag.id);
             a.box(x,y,atHz(freq.high)-x,float(gain.high-gain.low)*pxPerDb,fade(c,11),fade(c,95),7);
         }
         // Use the panel markings for handles. The summed line remains the
@@ -1350,9 +1369,9 @@ private:
             if (step==selectedBand) continue;
             int n=step==4?selectedBand:step, base=consoleBand(stage,n);
             float x=atHz(plain(base+consoleHz,v[base+consoleHz]));
-            float y=mid-float(plain(base+consoleGain,v[base+consoleGain]))*pxPerDb;
+            float y=mid-float(scaleFor(base+consoleGain).plain(v[base+consoleGain]))*pxPerDb;
             bool sel=n==selectedBand;
-            Color c=consoleColor(n);
+            Color c=consoleColor(stage,n);
             if (sel) a.dot(x,y,19,fade(c,33),fade(c,110));
             a.dot(x,y,14,sel?c:panel,c,1.8f);
             a.text(labels[n],x-16,y-11,32,21,10.5f,sel?back:c,true);
@@ -1480,7 +1499,7 @@ private:
             LinearGradientBrush b(PointF(x-radius*.4f,y-radius),PointF(x+radius*.4f,y+radius),hi,lo);
             a.g.FillEllipse(&b,x-radius,y-radius,radius*2,radius*2);
         };
-        const bool black=isConsoleParam(id) && ((id-consoleBands)/4)%4==0;
+        const bool black=isConsoleParam(id) && consoleIndex(id)%4==0;
         const bool console=isConsoleParam(id);
         const Color ink(11,12,14), ivory(255,240,203), porcelain(255,250,232);
         auto mixColor=[](Color a,Color b,float t) {
@@ -1547,7 +1566,8 @@ private:
             arc(.98f,start,angle,tint,r*.035f+1.32f);
         }
     }
-    static Color consoleColor(int n) {
+    Color consoleColor(int stage,int n) const {
+        if (n==3 && pink(stage)) return Color(255,141,186);
         const Color colors[]={Color(217,224,235),Color(71,154,255),Color(50,213,145),Color(248,94,87)};
         return colors[n];
     }
@@ -1566,7 +1586,7 @@ private:
         for (int n=0;n<4;++n) {
             int id=consoleBand(stage,n);
             float x=dual?origin+126*n:32+256*n, w=dual?118.f:247.f, cx=x+w*.5f;
-            Color c=consoleColor(n), ink=active?c:muted;
+            Color c=consoleColor(stage,n), ink=active?c:muted;
             float titleY=dual?219.f:223.f;
             zone(ConsoleTitle,id,x,203,w,dual?32.f:36.f);
             if (dual) a.text(names[n],x,titleY-14,w,27,12,ink,true);
@@ -1584,9 +1604,10 @@ private:
             if (!dual) for (int j=0;j<=6;j++) {
                 if (j==3) continue;
                 float ang=float((135+45*j)*pi/180), d=big+23;
-                int mark=(j-3)*5;
-                Str label=(mark>0?L"+":L"−")+std::to_wstring(std::abs(mark));
-                a.text(label,cx+d*std::cos(ang)-15,gainY+d*std::sin(ang)-8,30,16,10.5f,dim,true);
+                double mark=(j-3)*scaleFor(g).high/3.;
+                Str label=(mark>0?L"+":L"−")+num(std::abs(mark),mark==std::round(mark)?0:1);
+                if (j==1 || j==5) d+=5;
+                a.text(label,cx+d*std::cos(ang)-21,gainY+d*std::sin(ang)-8,42,16,10.5f,dim,true);
             }
             value(g,cx,gainY+big+(dual?9:12),100,dual?12.5f:13.5f);
             if (dual) zone(Dial,g,x+2,236,w-4,row);
@@ -1771,7 +1792,7 @@ private:
             else if (isPass(bandShape(v,band(side,selection[side]))))
                 tip=L"Drag horizontally for cutoff    ·    Drag vertically or scroll for resonance    ·    Q 0.707 gives a smooth Butterworth roll-off";
             a.text(tip,20,650,922,24,11.7f,dim,false,false);
-            a.text(L"DundaStrip   0.9.2",1073,650,120,24,11,muted,true);
+            a.text(L"DundaStrip   0.10.1",1073,650,120,24,11,muted,true);
         }
     }
     void draw(HDC dc)

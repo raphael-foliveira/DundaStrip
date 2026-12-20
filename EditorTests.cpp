@@ -111,12 +111,14 @@ int wmain(int argc,wchar_t** argv)
             component->queryInterface(IConnectionPoint::iid,(void**)&pc)==kResultOk &&
             ctl->queryInterface(IConnectionPoint::iid,(void**)&cc)==kResultOk,"interfaces");
     pc->connect(cc); cc->connect(pc);
-    auto state=[](int version,Values values) {
+    auto state=[](int version,Values values,int tracking=-1) {
         auto stream=owned(new MemoryStream);
         stream->write(&version,sizeof(version),nullptr);
         const int count=version==1?int(compMakeup):version==2?int(liveOS):version<5?int(polarity):
-                        version==5?int(gateHold):version==6?int(emphasisGain):version==7?int(bandSlopes):version==8?int(eqModeA):version==9?int(compMode):int(parameterCount);
+                        version==5?int(gateHold):version==6?int(emphasisGain):version==7?int(bandSlopes):version==8?int(eqModeA):version==9?int(compMode):
+                        version<=12?int(consoleModelA):int(parameterCount);
         stream->write(values.data(),sizeof(double)*count,nullptr);
+        if (tracking>=0) stream->write(&tracking,sizeof(tracking),nullptr);
         stream->seek(0,IBStream::kIBSeekSet,nullptr);
         return stream;
     };
@@ -125,6 +127,31 @@ int wmain(int argc,wchar_t** argv)
     legacy[band(1,5,db)]=0;
     require(ctl->setComponentState(state(1,legacy))==kResultOk,"legacy load");
     auto val=[&](int id){return ctl->getParamNormalized(id);};
+    auto oldConsole=defaults;
+    oldConsole[eqModeB]=1;
+    oldConsole[consoleBand(1,0)+consoleGain]=.87;
+    require(ctl->setComponentState(state(12,oldConsole,0))==kResultOk &&
+            val(eqModeB)==1 && val(consoleModelB)==0 && val(consoleBand(1,0)+consoleGain)==.87,
+            "v0.9.2 recalls E");
+    oldConsole[consoleModelB]=1;
+    auto prototype=state(13,oldConsole);
+    prototype->seek(0,IBStream::kIBSeekEnd,nullptr);
+    double bank[24]{};
+    bank[10]=.72;
+    bank[11]=.3;
+    bank[12]=.75;
+    bank[13]=.5;
+    bank[14]=.7;
+    bank[22]=1;
+    prototype->write(bank,sizeof(bank),nullptr);
+    int32 trackingFlag=0;
+    prototype->write(&trackingFlag,sizeof(trackingFlag),nullptr);
+    prototype->seek(0,IBStream::kIBSeekSet,nullptr);
+    require(ctl->setComponentState(prototype)==kResultOk && val(consoleModelB)==1 &&
+            val(consoleBand(1,0)+consoleGain)==.72 && val(consoleBand(1,0)+consoleShape)==0 &&
+            std::abs(plain(consoleBand(1,1)+consoleHz,val(consoleBand(1,1)+consoleHz))-1000./3)<.01,
+            "private G prototype migration");
+    require(ctl->setComponentState(state(1,legacy))==kResultOk,"restore legacy test");
     require(plain(band(0,4,db),val(band(0,4,db)))==9 &&
             plain(band(1,5,db),val(band(1,5,db)))==-18 &&
             plain(compMakeup,val(compMakeup))==0,"legacy physical units");
@@ -340,6 +367,53 @@ int wmain(int argc,wchar_t** argv)
             val(consoleBand(1,3)+consoleShape)==1 && val(consoleBand(1,2)+consoleShape)>.5 &&
             val(lm+consoleHz)<.5 && val(consoleBand(1,1)+consoleHz)==.5,"independent dual editing");
     render(argc>10?argv[10]:nullptr);
+    Values original{};
+    for (int i=0;i<parameterCount;++i) original[i]=val(i);
+    const int bass=consoleBand(1,0),mid=consoleBand(1,1),high=consoleBand(1,3);
+    click(774,175);
+    require(val(consoleModelB) && !val(consoleModelA),"independent G switch");
+    for (int i=0;i<parameterCount;++i) if(i!=consoleModelB)
+        require(val(i)==original[i],"switch retains every dial and Bell button");
+    require(ctl->normalizedParamToPlain(bass+consoleGain,1.)==18 &&
+            ctl->normalizedParamToPlain(mid+consoleGain,1.)==22 &&
+            ctl->normalizedParamToPlain(high+consoleGain,1.)==20,"host G scales");
+    click(611,512);
+    click(989,512);
+    require(val(bass+consoleShape)==1 && val(high+consoleShape)==0,"independent G bell latches");
+    drag(611,287,611,248);
+    drag(989,287,989,270);
+    render(argc>25?argv[25]:nullptr);
+    click(842,175);
+    click(566,219);
+    click(988,219);
+    require(val(bass+consoleShape)==0,"G low Bell in split curve");
+    click(988,219);
+    click(604,219);
+    render(argc>26?argv[26]:nullptr);
+    SendMessageW(child,WM_LBUTTONDBLCLK,0,MAKELPARAM(725,219));
+    for (auto c:std::wstring(L"17")) SendMessageW(child,WM_CHAR,c,0);
+    SendMessageW(child,WM_KEYDOWN,VK_RETURN,0);
+    require(std::abs((val(mid+consoleGain)-.5)*44-17)<.01,"G typed gain uses full range");
+    drag(725,219,725,219,MK_CONTROL);
+    click(690,175);
+    const int nodeX=int(std::lround(70+958*std::log10(1000./20)/3));
+    drag(nodeX,388,nodeX,367);
+    require(std::abs((val(mid+consoleGain)-.5)*44-3)<1.e-6,"G mid follows gain grid");
+    click(365,175);
+    click(693,175);
+    require(val(high+consoleShape)==1,"G high Bell in focused curve");
+    render(argc>27?argv[27]:nullptr);
+    click(851,175);
+    render(argc>28?argv[28]:nullptr);
+    const double gLow=val(bass+consoleGain);
+    click(780,175);
+    require(!val(consoleModelB) && val(bass+consoleGain)==gLow && val(bass+consoleShape)==1 &&
+            val(high+consoleShape)==1 && ctl->normalizedParamToPlain(mid+consoleGain,1.)==15,
+            "one button returns to E with G edits");
+    click(143,175);
+    require(ctl->setComponentState(state(14,original,0))==kResultOk,"restore test controls");
+    SendMessageW(child,WM_TIMER,1,0);
+    render();
     Values before{};
     for (int p=0;p<parameterCount;++p) before[p]=val(p);
     auto checkConsoleRecall=[&](int stage,int graphic,int console) {
@@ -444,7 +518,7 @@ int wmain(int argc,wchar_t** argv)
     require(ctl->setComponentState(state(9,before))==kResultOk,"restore before dual gestures");
     SendMessageW(child,WM_TIMER,1,0);
     render();
-    click(812,175);
+    click(851,175);
     click(143,175);
     click(989,512);
     require(val(highB+consoleShape)==0,"Bell state shared with knob panel");
@@ -580,7 +654,7 @@ int wmain(int argc,wchar_t** argv)
     require(val(lf+consoleHz)>.5 && std::abs(plain(lf+consoleGain,val(lf+consoleGain))-4)<1.e-6,"compact handle mapping");
     drag(428,175,428,175,MK_CONTROL);
     drag(533,175,533,175,MK_CONTROL);
-    click(810,175);
+    click(851,175);
     require(val(eqModeA) && val(eqModeB),"compact A graph leaves model unchanged");
     click(143,175);
     click(395,175);
@@ -751,7 +825,10 @@ int wmain(int argc,wchar_t** argv)
     patch[consoleBand(1,1)+consoleGain]=.35;
     patch[consoleBand(1,3)+consoleShape]=1;
     patch[compMode]=1;
-    require(component->setState(state(11,patch))==kResultOk,"processor state");
+    patch[consoleModelA]=1;
+    patch[consoleBand(0,3)+consoleShape]=1;
+    patch[consoleBand(0,3)+consoleGain]=.65;
+    require(component->setState(state(14,patch,0))==kResultOk,"processor state");
     auto saved=owned(new MemoryStream);
     require(component->getState(saved)==kResultOk,"save preset");
     saved->seek(0,IBStream::kIBSeekSet,nullptr);

@@ -22,7 +22,7 @@ const FUID controllerId(0xDA59D661, 0xE9BF479A, 0xBDCD720F, 0x8D24926E);
 // A private per-instance setting, deliberately outside the automation list.
 constexpr char trackingOn[]="DundaStrip.TrackingOn";
 constexpr char trackingOff[]="DundaStrip.TrackingOff";
-constexpr int32 stateVersion=12;
+constexpr int32 stateVersion=14;
 constexpr char curveRateMessage[] = "DundaStrip.CurveSampleRate";
 constexpr const char* requests[]={"DundaStrip.Meters","DundaStrip.Input","DundaStrip.Output"};
 constexpr char fastMeters[]="DundaStrip.LevelsOnly";
@@ -42,7 +42,8 @@ static bool readState(IBStream* state, Values& values,bool& zero)
     const int count=version==1?int(compMakeup):version==2?int(liveOS):
                     version<5?int(polarity):version==5?int(gateHold):
                     version==6?int(emphasisGain):version==7?int(bandSlopes):
-                    version==8?int(eqModeA):version==9?int(compMode):int(parameterCount);
+                    version==8?int(eqModeA):version==9?int(compMode):
+                    version<=12?int(consoleModelA):int(parameterCount);
     for (int i=0;i<count;++i) {
         double value;
         if (!stream.readDouble(value) || !std::isfinite(value))
@@ -54,6 +55,29 @@ static bool readState(IBStream* state, Values& values,bool& zero)
         if (version<4 && i==ratio && value>ratioPivot)
             value=specs[ratio].norm(std::pow(20.,std::min(1.,value)));
         values[i]=snap(i,std::clamp(value,0.,1.));
+    }
+    // The private v13 prototype had separate G controls after the model
+    // switches. Import the selected bank, fitting extended mids to the new range.
+    if (version==13) {
+        double bank[24];
+        for (auto& x:bank) {
+            if (!stream.readDouble(x) || !std::isfinite(x)) return false;
+            x=std::clamp(x,0.,1.);
+        }
+        for (int side:{0,1}) if (values[consoleModelA+side]>=.5) {
+            int k=10*side;
+            for (int n=0;n<4;++n) {
+                const int base=consoleBand(side,n);
+                values[base+consoleGain]=bank[k++];
+                double f=bank[k++];
+                if (!outerBand(n) && bank[20+side*2+n-1]>=.5) {
+                    const auto& scale=specs[base+consoleHz];
+                    f=scale.norm(scale.plain(f)*(n==1?1./3:3.));
+                }
+                values[base+consoleHz]=f;
+                values[base+consoleShape]=outerBand(n)?0.:bank[k++];
+            }
+        }
     }
     int32 mode=0;
     if (version>=12 && (!stream.readInt32(mode) || (mode!=0 && mode!=1)))
@@ -376,23 +400,36 @@ private:
 };
 
 class ControlParameter final : public RangeParameter {
+    Controller& owner;
+    const Spec& scale() const {
+        const bool pink=isConsoleGain(info.id) &&
+            owner.getParamNormalized(consoleModelA+consoleIndex(info.id)/4)>=.5;
+        return controlSpec(info.id,pink);
+    }
 public:
-    ControlParameter(const TChar* title, ParamID id, const TChar* unit)
+    ControlParameter(const TChar* title, ParamID id, const TChar* unit,Controller& controller)
         : RangeParameter(title,id,unit,specs[id].low,specs[id].high,specs[id].initial,0,
-                         ParameterInfo::kCanAutomate)
+                         ParameterInfo::kCanAutomate),owner(controller)
     {
         info.defaultNormalizedValue=defaults[id];
         setNormalized(defaults[id]);
         setPrecision(specs[id].unit=="Hz" ? 0 : 2);
     }
-    ParamValue toPlain(ParamValue v) const override { return plain(info.id,v); }
-    ParamValue toNormalized(ParamValue v) const override { return specs[info.id].norm(v); }
+    ParamValue toPlain(ParamValue v) const override { return scale().plain(v); }
+    ParamValue toNormalized(ParamValue v) const override { return scale().norm(v); }
     void toString(ParamValue v,String128 text) const override {
         if (info.id==ratio && v>=1.)
             UString(text,128).assign(STR16("∞"));
         else RangeParameter::toString(v,text);
     }
     bool fromString(const TChar* text,ParamValue& v) const override {
+        if (isConsoleGain(info.id) && text) {
+            double value=0;
+            if (!UString(const_cast<TChar*>(text),tstrlen(text)).scanFloat(value) || !std::isfinite(value))
+                return false;
+            v=toNormalized(value);
+            return true;
+        }
         if (info.id==ratio && text && (tstrcmp(text,STR16("∞"))==0 ||
             tstrcmp(text,STR16("inf"))==0 || tstrcmp(text,STR16("Inf"))==0)) {
             v=1.; return true;
@@ -423,7 +460,7 @@ tresult PLUGIN_API Controller::initialize(FUnknown* context)
             list->getInfo().defaultNormalizedValue=defaults[i];
             list->setNormalized(defaults[i]);
             parameters.addParameter(list);
-        } else parameters.addParameter(new ControlParameter(title,i,unit));
+        } else parameters.addParameter(new ControlParameter(title,i,unit,*this));
     }
     return kResultOk;
 }
@@ -532,8 +569,8 @@ tresult PLUGIN_API Controller::setParamNormalized(ParamID id,ParamValue value)
 
 BEGIN_FACTORY_DEF("DundasDSP", "", "")
 DEF_CLASS2(INLINE_UID_FROM_FUID(dundastrip::processorId), PClassInfo::kManyInstances, kVstAudioEffectClass,
-           "DundaStrip", Vst::kDistributable, "Fx|Channel Strip", "0.9.2", kVstVersionString,
+           "DundaStrip", Vst::kDistributable, "Fx|Channel Strip", "0.10.1", kVstVersionString,
            dundastrip::Processor::create)
 DEF_CLASS2(INLINE_UID_FROM_FUID(dundastrip::controllerId), PClassInfo::kManyInstances, kVstComponentControllerClass,
-           "DundaStrip Controller", 0, "", "0.9.2", kVstVersionString, dundastrip::Controller::create)
+           "DundaStrip Controller", 0, "", "0.10.1", kVstVersionString, dundastrip::Controller::create)
 END_FACTORY

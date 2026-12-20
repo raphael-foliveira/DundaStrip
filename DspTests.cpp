@@ -164,6 +164,70 @@ void testPassBands()
 }
 void testAnalogue()
 {
+    for (int side:{0,1}) for (int n=0;n<4;++n) {
+        const int base=consoleBand(side,n);
+        for (int i=consoleGain;i<=consoleShape;++i)
+            check(consoleIndex(base+i)==side*4+n && !retired(base+i),"G parameter layout");
+    }
+    for (double rate:{32000.,44100.,48000.,88200.,96000.,192000.}) {
+        auto v=defaults;
+        v[eqModeA]=v[consoleModelA]=1;
+        Settings settings;
+        for(int n=0;n<4;++n) {
+            const int id=consoleBand(0,n);
+            for(double f:{0.,.4,.7,.99,1.}) for(double g:{0.,.1,.3,.49999,.5,.50001,.7,.899,.9,1.})
+            for(double q:{0.,.5,1.}) {
+                v[id+consoleGain]=g;
+                v[id+consoleHz]=f;
+                v[id+consoleShape]=q;
+                settings.update(v,rate);
+                auto pair=pinkEq::sections(v,0,n,rate);
+                for(int k=0;k<2;++k) {
+                    auto section=settings.sections[4+2*n+k];
+                    check(section.b0==pair[k].b0 && section.a1==pair[k].a1,"G coefficient refresh");
+                    check(1+section.a2>std::abs(section.a1) && std::abs(section.a2)<1,"G stability");
+                    if(g==.5) check(section.isIdentity(),"G neutral");
+                }
+                for(double hz:{20.,1000.,rate*.32,rate*.49})
+                    check(std::abs(responseDb(pair[0],rate,hz)+responseDb(pair[1],rate,hz))<26,"G response bounded");
+            }
+            v[id+consoleGain]=.5;
+        }
+    }
+    struct PinkPoint { int band; bool bell; double knob,hz,target; };
+    for(auto pt:{PinkPoint{0,false,.7,200,3.66},PinkPoint{0,false,1,4000,-.81},
+                 PinkPoint{1,false,1,500,17.98},PinkPoint{2,false,1,2000,21.6},
+                 PinkPoint{3,false,.7,8000,3.43},PinkPoint{3,false,1,500,-1.47},
+                 PinkPoint{0,true,1,240,16.4},PinkPoint{0,true,0,240,-16.4},
+                 PinkPoint{3,true,1,9200,19.8},PinkPoint{3,true,0,9200,-20.1}}) {
+        auto v=defaults;
+        v[eqModeB]=v[consoleModelB]=1;
+        v[consoleBand(1,pt.band)+consoleGain]=pt.knob;
+        if(pt.bell) {
+            int id=consoleBand(1,pt.band);
+            v[id+consoleShape]=1;
+            v[id+consoleHz]=specs[id+consoleHz].norm(pt.band==0?230:7500);
+        }
+        Settings s;
+        s.update(v,48000);
+        const auto* pair=&s.sections[4+Settings::eqSize+2*pt.band];
+        double result=responseDb(pair[0],48000,pt.hz)+responseDb(pair[1],48000,pt.hz);
+        check(std::abs(result-pt.target)<.35,"G calibration");
+        v[clipOn]=0;
+        Engine engine;
+        engine.prepare(48000);
+        engine.reset(v);
+        double power=0;
+        for(int i=0;i<12000;++i) {
+            auto y=engine.process({.01*std::sin(2*pi*i*pt.hz/48000),0},1);
+            if(i>=7200) power+=y[0]*y[0];
+        }
+        check(std::abs(level(std::sqrt(power/2400)/.01)-result)<.01,"G audio follows Curve");
+        v[consoleModelB]=0;
+        s.update(v,48000);
+        const auto e=consoleEq::sections(v,consoleBand(1,pt.band),pt.band,48000);
+        check(s.hasFilters[B] && pair[0].b0==e[0].b0 && pair[1].a2==e[1].a2,"G to E preserves shared band");
+    }
     check(!defaults[eqModeA] && !defaults[eqModeB],"both modes default to Graph");
     for (int id=eqModeA;id<compMode;++id) {
         const auto& s=specs[id];
@@ -210,6 +274,7 @@ void testAnalogue()
         for (int i=0;i<latency;++i) engine.process({},2);
         for(int step=0;step<12;++step) {
             v[eqModeA]=step%2; v[eqModeB]=(step/2)%2;
+            v[consoleModelA]=v[consoleModelB]=(step/4)%2;
             v[consoleBand(0,1)+consoleGain]=.8;
             v[consoleBand(1,3)+consoleGain]=.2;
             engine.set(v);
