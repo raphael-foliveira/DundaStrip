@@ -2,6 +2,7 @@
 #include "Dsp.h"
 #include "ReductionMeter.h"
 #include "public.sdk/source/common/pluginview.h"
+#include "pluginterfaces/base/keycodes.h"
 #include <windows.h>
 #include <windowsx.h>
 #include <objidl.h>
@@ -9,6 +10,7 @@
 #include <cstring>
 #include <cwchar>
 #include <memory>
+#include <optional>
 #include <chrono>
 
 using namespace Steinberg;
@@ -123,6 +125,13 @@ struct Hit {
     int stage=-1;
 };
 
+// Values in panel units, independent of the two EQs' knob tapers.
+struct BandData {
+    BandShape type;
+    double frequency,gainDb,width,slope;
+    bool active;
+};
+
 class Editor final : public CPluginView {
 public:
     explicit Editor(Controller* owner) : CPluginView(&initialRect), controller(owner)
@@ -194,6 +203,10 @@ public:
     }
 
     tresult PLUGIN_API canResize() override { return kResultTrue; }
+    tresult PLUGIN_API onKeyDown(char16 key,int16,int16 modifiers) override
+    {
+        return modifiers==kCommandKey && bandKey(key) ? kResultTrue : kResultFalse;
+    }
     tresult PLUGIN_API checkSizeConstraint(ViewRect* size) override
     {
         if (!size) return kInvalidArgument;
@@ -305,6 +318,7 @@ private:
                 }
                 return 0;
             case WM_MOUSELEAVE:
+                hover={};
                 if (!hint.empty() || probeX>=0) {
                     plotDirty|=probeX>=0;
                     probeX=-1;
@@ -313,6 +327,11 @@ private:
                 }
                 return 0;
             case WM_LBUTTONUP:
+                if (isBandLabel(drag.action)) {
+                    const auto target=hit(GET_X_LPARAM(l)/sx(),GET_Y_LPARAM(l)/sy());
+                    if (target.stage>=0 && target.stage!=drag.stage && dragBand)
+                        pasteBand(*dragBand,target);
+                }
                 finishDrag(true);
                 if (GetCapture()==hwnd) ReleaseCapture();
                 return 0;
@@ -324,7 +343,11 @@ private:
                 ScreenToClient(hwnd,&pt);
                 auto h=hit(pt.x/sx(),pt.y/sy());
                 if (drag.action!=Nothing) return 0;
-                if (h.stage>=0 && typing<0) side=h.stage;
+                if (h.stage>=0 && typing<0) {
+                    hover=h;
+                    side=h.stage;
+                    selectBand(h);
+                }
                 if ((h.action==Menu && h.id>=bandSlopes && h.id<eqModeA) ||
                     (h.action==Dial && h.id==fetRatio)) {
                     int step=GET_WHEEL_DELTA_WPARAM(w)>0?1:-1;
@@ -337,7 +360,6 @@ private:
                     if (h.action==ConsoleNode) {
                         bool gain=(w&MK_CONTROL)!=0;
                         if (!gain && outerBand(h.id)) return 0;
-                        consoleSelection[h.stage]=h.id;
                         id=consoleBand(h.stage,h.id)+(gain?consoleGain:consoleShape);
                         if (!gain) step=-step; // Up narrows the bell, like Digital.
                     } else if (h.action==Node) {
@@ -351,7 +373,9 @@ private:
                 break;
             }
             case WM_GETDLGCODE: return typing>=0?DLGC_WANTALLKEYS:DLGC_WANTARROWS;
-            case WM_KILLFOCUS: commit(); break;
+            case WM_KILLFOCUS: hover={}; bandSelected=false; commit(); break;
+            case WM_COPY: if (bandKey('C')) return 0; break;
+            case WM_PASTE: if (bandKey('V')) return 0; break;
             case WM_KEYDOWN:
                 if (typing>=0) {
                     if (w==VK_ESCAPE) { typing=-1; invalidate(); }
@@ -375,6 +399,9 @@ private:
                     } else if (w==VK_BACK && !typed.empty()) { typed.pop_back(); invalidate(); }
                     return 0;
                 }
+                if ((GetKeyState(VK_CONTROL)&0x8000) && !(GetKeyState(VK_SHIFT)&0x8000) &&
+                    !(GetKeyState(VK_MENU)&0x8000) && (w=='C' || w=='V') &&
+                    ((l&(1L<<30)) || bandKey(char16(w)))) return 0;
                 if (w==VK_DELETE && !analogue(side)) { edit(band(side,selection[side]),0); return 0; }
                 if (w==VK_DELETE && inspect[side] && nodeFocus) {
                     zeroGain(consoleBand(side,consoleSelection[side]));
@@ -435,6 +462,24 @@ private:
     bool pendingKnobs() const {
         return std::any_of(knobs.begin(),knobs.end(),[](const auto& k){return k.changed;});
     }
+    void followPower() {
+        // Don't move a captured control out from under a gesture.
+        pendingFocus=drag.action!=Nothing;
+        if (pendingFocus) return;
+        const bool a=v[aOn]>=.5,b=v[bOn]>=.5;
+        if (a!=b) {
+            side=b?1:0;
+            if (!focused) autoFocus=true;
+            focused=true;
+        } else if (autoFocus) {
+            focused=autoFocus=false;
+        }
+        nodeFocus=bandSelected=false;
+        probeX=-1;
+        hover={};
+        hint.clear();
+        dirty=true;
+    }
     bool sync() {
         Values next{};
         for (int i=0;i<parameterCount;++i) next[i]=controller->getParamNormalized(i);
@@ -450,7 +495,13 @@ private:
             else it->changed=true;
         }
         zero=controller->isZeroLatency();
+        const bool powerChanged=v[aOn]!=next[aOn] || v[bOn]!=next[bOn];
+        if (v[eqModeA]!=next[eqModeA] || v[eqModeB]!=next[eqModeB]) {
+            hover={};
+            bandSelected=false;
+        }
         v=next; rate=sr;
+        if (powerChanged) followPower();
         return true;
     }
     void zone(Action a,int id,float x,float y,float w,float h,int option=0) {
@@ -511,12 +562,99 @@ private:
         if (v[p]!=defaults[p]) edit(p,defaults[p]);
         else invalidate();
     }
-    int consoleBase(const Hit& h) const {
-        if (h.action==ConsoleNode || h.action==ConsolePick) return consoleBand(side,h.id);
-        if (h.action==ConsoleTitle) return h.id;
-        if ((h.action==Dial || h.action==Toggle) && isConsoleParam(h.id))
-            return consoleBand(side,consoleIndex(h.id)%4);
+    static bool isBandLabel(Action action) {
+        return action==Pick || action==ConsolePick || action==ConsoleTitle;
+    }
+    // A band can be addressed by its label, node, or any of its controls.
+    int bandIndex(const Hit& h) const {
+        if (h.stage<0) return -1;
+        const bool control=h.action==Dial || h.action==Toggle;
+        if (analogue(h.stage)) {
+            if (h.action==ConsoleNode || h.action==ConsolePick) return h.id;
+            if (h.action==ConsoleTitle || (control && isConsoleParam(h.id))) return consoleIndex(h.id)%4;
+            return -1;
+        }
+        if (h.action==Pick || h.action==Node) return h.id;
+        if (!control && h.action!=Menu) return -1;
+        if (h.id>=bands && h.id<compMakeup) return (h.id-bands)/5%6;
+        if (h.id>=bandSlopes && h.id<eqModeA) return (h.id-bandSlopes)%6;
         return -1;
+    }
+    int& selectedBand(int stage) {
+        return analogue(stage)?consoleSelection[stage]:selection[stage];
+    }
+    void selectBand(const Hit& h) {
+        const int n=bandIndex(h);
+        if (n>=0) {
+            if (selectedBand(h.stage)!=n) invalidate();
+            selectedBand(h.stage)=n;
+            bandSelected=true;
+        }
+    }
+    BandData readBand(int stage,int n) const {
+        if (!analogue(stage)) {
+            const int id=band(stage,n);
+            return {bandShape(v,id),plain(id+hz,v[id+hz]),plain(id+db,v[id+db]),
+                    plain(id+q,v[id+q]),v[slopeId(id)],v[id]>=.5};
+        }
+        const int id=consoleBand(stage,n);
+        const auto type=!outerBand(n) || v[id+consoleShape]>=.5?Bell:n==0?LowShelf:HighShelf;
+        return {type,plain(id+consoleHz,v[id+consoleHz]),scaleFor(id+consoleGain).plain(v[id+consoleGain]),
+                outerBand(n)?initialQ(type):plain(id+consoleShape,v[id+consoleShape]),1./3,true};
+    }
+    int destination(const BandData& data,const Hit& h) const {
+        if (h.stage<0) return -1;
+        if (h.action==Graph && !analogue(h.stage)) {
+            for (int i=0;i<6;++i) if (v[band(h.stage,i)]<.5) return i;
+            return -1;
+        }
+        const int n=bandIndex(h);
+        if (!analogue(h.stage)) return n;
+        if (n<0 || n>=4 || !data.active || isPass(data.type)) return -1;
+        if ((data.type==LowShelf && n!=0) || (data.type==HighShelf && n!=3)) return -1;
+        const auto& freq=specs[consoleBand(h.stage,n)+consoleHz];
+        return data.frequency>=freq.low-1.e-7 && data.frequency<=freq.high+1.e-7?n:-1;
+    }
+    void pasteBand(const BandData& data,const Hit& h) {
+        const int n=destination(data,h);
+        if (n<0) return;
+        side=h.stage;
+        selectedBand(side)=n;
+        bandSelected=true;
+        nodeFocus=false;
+        auto write=[&](int id,double norm) {
+            if (std::abs(v[id]-norm)>1.e-12) edit(id,norm);
+        };
+        const bool grouped=controller->startGroupEdit()==kResultOk;
+        if (analogue(side)) {
+            const int id=consoleBand(side,n);
+            write(id+consoleHz,specs[id+consoleHz].norm(data.frequency));
+            write(id+consoleShape,outerBand(n)?double(data.type==Bell):specs[id+consoleShape].norm(data.width));
+            write(id+consoleGain,scaleFor(id+consoleGain).norm(data.gainDb));
+        } else {
+            const int id=band(side,n);
+            write(id+kind,specs[id+kind].norm(data.type));
+            write(id+hz,specs[id+hz].norm(data.frequency));
+            write(id+db,specs[id+db].norm(data.gainDb));
+            write(id+q,specs[id+q].norm(data.width));
+            write(slopeId(id),data.slope);
+            write(id,data.active);
+        }
+        if (grouped) controller->finishGroupEdit();
+        invalidate();
+    }
+    bool bandKey(char16 key) {
+        const bool copy=key=='c' || key=='C';
+        if (!window || typing>=0 || drag.action!=Nothing || (!copy && key!='v' && key!='V')) return false;
+        Hit target=hover;
+        if (bandIndex(target)<0 && (copy || target.action!=Graph)) {
+            if (!bandSelected || (target.stage>=0 && target.stage!=side)) return false;
+            target={analogue(side)?ConsolePick:Pick,selectedBand(side),0,{},side};
+        }
+        if (copy) copiedBand=readBand(target.stage,bandIndex(target));
+        else if (copiedBand) pasteBand(*copiedBand,target);
+        else return false;
+        return true;
     }
     BandShape graphShape(int stage,float x,float y) const {
         const auto [left,right,top]=plot(stage);
@@ -545,18 +683,19 @@ private:
     void down(float x,float y,UINT message,WPARAM keys) {
         commit();
         auto h=hit(x,y);
+        hover={};
+        bandSelected=h.action==Tab || h.action==Focus || h.action==EqView;
         if (h.stage>=0) side=h.stage;
+        selectBand(h);
         int& selected=selection[side];
         plotDirty|=probeX>=0;
         probeX=-1;
         nodeFocus=h.action==ConsoleNode;
-        if (nodeFocus) { consoleSelection[side]=h.id; probeX=-1; }
         bool ctrl=(keys&MK_CONTROL)!=0, dbl=message==WM_LBUTTONDBLCLK;
         const bool altDown=(GetKeyState(VK_MENU)&0x8000)!=0;
-        const int base=consoleBase(h);
+        const int base=analogue(side) && bandIndex(h)>=0?consoleBand(side,consoleSelection[side]):-1;
         // Delay Alt-click on points until mouse up to preserve Alt axis lock.
         if (base>=0 && (message==WM_RBUTTONDOWN || (altDown && h.action!=ConsoleNode))) {
-            if (h.action==ConsolePick) consoleSelection[side]=h.id;
             zeroGain(base);
             return;
         }
@@ -598,6 +737,7 @@ private:
                 edit(slopeId(base),defaults[slopeId(base)]);
                 edit(base,1);
                 justPlaced=true;
+                bandSelected=true;
                 h.action=Node;
                 h.id=i;
                 break;
@@ -626,6 +766,7 @@ private:
             case Toggle: edit(id,1-v[id]); break;
             case Tab: side=id; hint.clear(); invalidate(); break;
             case Focus:
+                autoFocus=false;
                 focused=!focused;
                 hint.clear();
                 invalidate();
@@ -637,8 +778,15 @@ private:
                 hint.clear();
                 invalidate();
                 break;
-            case ConsolePick: consoleSelection[side]=id; invalidate(); break;
-            case Pick: selected=id; invalidate(); break;
+            case ConsoleTitle: case ConsolePick: case Pick:
+                if (!focused) {
+                    dragBand=readBand(side,selectedBand(side));
+                    drag=h;
+                    first=second=-1;
+                    SetCapture(window);
+                }
+                invalidate();
+                break;
             case Menu:
                 if (ctrl && id>=bandSlopes && id<eqModeA) edit(id,defaults[id]);
                 else choose(id);
@@ -670,7 +818,7 @@ private:
                 if (drag.action==Slot) {
                     dest=id;
                     route=signalFlow(v);
-                    if (route[id]==A || route[id]==B) side=route[id]==B;
+                    if (!autoFocus && (route[id]==A || route[id]==B)) side=route[id]==B;
                 } else if (drag.action==Node) {
                     selected=id;
                     first=band(side,id,hz);
@@ -693,6 +841,7 @@ private:
     void move(float x,float y,WPARAM keys) {
         auto h=hit(x,y);
         if (drag.action==Nothing) {
+            hover=h;
             const wchar_t* next=L"";
             float probe=h.action==Probe?x:-1;
             if (probe!=probeX) { probeX=probe; probeStage=h.stage; plotDirty=true; InvalidateRect(window,nullptr,FALSE); }
@@ -753,17 +902,22 @@ private:
                     : L"Emphasis is bypassed. Click Emph to hear the high shelf and its inverse.";
             if (h.action==Dial && (h.id==gateHP || h.id==gateLP))
                 next=L"Gate sidechain only    ·    Drag HP up or LP down to filter the detector    ·    Ctrl-click to turn the filter off";
+            if (h.stage>=0 || (hint!=next && *next)) {
+                TRACKMOUSEEVENT event{sizeof(TRACKMOUSEEVENT),TME_LEAVE,window,0};
+                TrackMouseEvent(&event);
+            }
             if (hint!=next) {
                 hint=next;
-                if (!hint.empty()) {
-                    TRACKMOUSEEVENT event{sizeof(TRACKMOUSEEVENT),TME_LEAVE,window,0};
-                    TrackMouseEvent(&event);
-                }
                 refreshTip();
             }
             LPCWSTR cursor=h.action==Dial||h.action==Grip?IDC_SIZENS:(h.action==Node||h.action==ConsoleNode)?IDC_SIZEALL:
                 (h.action==Graph||h.action==Probe)?IDC_CROSS:h.action==Nothing?IDC_ARROW:IDC_HAND;
             SetCursor(LoadCursorW(nullptr,cursor));
+            return;
+        }
+        if (isBandLabel(drag.action)) {
+            const bool allowed=h.stage!=drag.stage && dragBand && destination(*dragBand,h)>=0;
+            SetCursor(LoadCursorW(nullptr,allowed?IDC_HAND:IDC_NO));
             return;
         }
         if (drag.action==Grip) {
@@ -846,6 +1000,8 @@ private:
     void finishDrag(bool apply) {
         if (drag.action==Nothing) return;
         auto h=drag; drag={};
+        dragBand.reset();
+        if (pendingFocus) followPower();
         if (first>=0) controller->endEdit(first);
         if (second>=0) controller->endEdit(second);
         if (apply && h.action==Slot && h.id!=dest) {
@@ -1792,7 +1948,7 @@ private:
             else if (isPass(bandShape(v,band(side,selection[side]))))
                 tip=L"Drag horizontally for cutoff    ·    Drag vertically or scroll for resonance    ·    Q 0.707 gives a smooth Butterworth roll-off";
             a.text(tip,20,650,922,24,11.7f,dim,false,false);
-            a.text(L"DundaStrip   0.10.2",1073,650,120,24,11,muted,true);
+            a.text(L"DundaStrip   0.11.0",1073,650,120,24,11,muted,true);
         }
     }
     void draw(HDC dc)
@@ -1899,7 +2055,10 @@ private:
     float bottom=defaultBottom+defaultExtra,extraHeight=defaultExtra,startHeight=0,zoneOffset=0;
     bool gateOpen=false;
     bool justPlaced=false;
-    bool focused=false,inspect[2]{},nodeFocus=false;
+    bool focused=false,autoFocus=false,pendingFocus=false,inspect[2]{},nodeFocus=false;
+    Hit hover{};
+    bool bandSelected=false;
+    std::optional<BandData> copiedBand,dragBand;
     int zoneStage=-1,probeStage=-1;
     float probeX=-1;
     Settings curveSettings{};

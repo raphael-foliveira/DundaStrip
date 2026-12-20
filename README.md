@@ -10,7 +10,7 @@ Drag the high-pass filter, low-pass filter, gate, two EQs, Drive, and compressor
 
 ## Working with both EQs
 
-The editor opens with EQ A on the left and EQ B on the right. Each side has its own power switch, processing model and selected band. You can edit two Graphic EQs, two Console EQs or one of each. Each Console EQ can show its knobs or its curve independently.
+EQ A sits on the left and EQ B on the right. When only one EQ is enabled, it automatically fills the panel. Re-enabling the other EQ in the signal chain restores the split view. Each EQ keeps its own processing model, selected band and Console view.
 
 Click **Focus** on either side to give that EQ the whole panel. Switch between **A** and **B** while focused, then click **× Focus** beside those tabs to return to both EQs. These view changes leave both EQs processing in their original positions. Drag the grip under the EQs to adjust the panel height.
 

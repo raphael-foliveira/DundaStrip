@@ -8,6 +8,7 @@
 #include "pluginterfaces/vst/ivstaudioprocessor.h"
 #include "pluginterfaces/vst/ivstmessage.h"
 #include "pluginterfaces/base/ipluginbase.h"
+#include "pluginterfaces/base/keycodes.h"
 #include "pluginterfaces/vst/ivsteditcontroller.h"
 #include "pluginterfaces/gui/iplugview.h"
 #include <windows.h>
@@ -330,6 +331,127 @@ int wmain(int argc,wchar_t** argv)
     auto gainBeforeExit=val(band(1,0,db));
     click(123,175); // Click the X itself.
     require(val(band(1,0,db))==gainBeforeExit && !val(eqModeA) && !val(eqModeB),"exit focus preserves both EQs");
+    {
+        auto recall=[&](const Values& preset) {
+            require(ctl->setComponentState(state(14,preset,0))==kResultOk,"EQ workflow preset");
+            SendMessageW(child,WM_TIMER,1,0);
+            render();
+        };
+        auto key=[&](char c){
+            require(view->onKeyDown(c,0,kCommandKey)==kResultTrue,"VST3 band shortcut");
+            render();
+        };
+        auto point=[&](int x,int y){SendMessageW(child,WM_MOUSEMOVE,0,MAKELPARAM(x,y));};
+        auto p=defaults;
+        p[bOn]=0;
+        recall(p);
+        click(980,333);
+        require(val(band(0,0)) && !val(band(1,0)) && !val(bOn),"host bypass focuses A");
+        click(766,106);
+        click(980,333);
+        require(val(bOn) && val(band(1,0)),"enabling B restores split");
+        click(49,175);
+        click(230,345);
+        require(!val(aOn) && val(band(1,1)) && !val(band(0,1)),"panel bypass focuses B");
+        click(140,175);
+        click(49,175);
+        require(val(aOn) && val(bOn),"exit automatic Focus to access bypassed EQ");
+        p[aOn]=0;
+        recall(p);
+        click(569,175);
+        require(val(bOn) && !val(aOn),"both off show both panels");
+        recall(defaults);
+
+        p=defaults;
+        int src=band(0,2),dst=band(1,4);
+        p[src]=1; p[src+kind]=specs[src+kind].norm(HighPass);
+        p[src+hz]=.22; p[src+q]=.64; p[slopeId(src)]=1;
+        recall(p);
+        click(94,219);
+        key('c');
+        click(664,219);
+        key('v');
+        for (int j=0;j<5;++j)
+            require(std::abs(val(dst+j)-p[src+j])<1.e-9,"copy Graphic parameters");
+        require(val(slopeId(dst))==1 && !val(band(1,0)),"explicit Graphic destination and slope");
+        point(930,350);
+        key('v');
+        require(val(band(1,0)) && val(slopeId(band(1,0)))==1,"blank graph uses first free slot");
+        drag(94,219,589,219);
+        require(val(band(1,1)) && val(src),"drag label copies without moving");
+        for(int n=0;n<6;++n)p[band(1,n)]=1;
+        recall(p);
+        point(910,340); key('v');
+        for(int j=0;j<parameterCount;++j)require(val(j)==p[j],"full graph protects existing bands");
+
+        p[eqModeB]=p[consoleModelB]=1;
+        recall(p);
+        point(611,286);
+        key('v');
+        for(int j=0;j<parameterCount;++j)require(val(j)==p[j],"Console rejects pass filters");
+        p[src+kind]=0;
+        p[src+hz]=specs[src+hz].norm(900);
+        p[src+db]=.75;
+        p[src+q]=specs[src+q].norm(2.25);
+        recall(p);
+        int bm=consoleBand(1,1),am=consoleBand(0,1);
+        drag(94,219,737,219);
+        require(std::abs(plain(bm+consoleHz,val(bm+consoleHz))-900)<1.e-7 &&
+                std::abs(plain(bm+consoleShape,val(bm+consoleShape))-2.25)<1.e-7 &&
+                std::abs(ctl->normalizedParamToPlain(bm+consoleGain,val(bm+consoleGain))-12)<1.e-7,
+                "Graphic to G in panel units");
+        click(737,286);
+        SendMessageW(child,WM_COPY,0,0);
+        click(480,175);
+        click(217,219);
+        SendMessageW(child,WM_PASTE,0,0);
+        render();
+        require(val(eqModeA) && !val(consoleModelA) && val(consoleModelB) &&
+                std::abs(val(am+consoleGain)-.9)<1.e-8 &&
+                std::abs(val(am+consoleShape)-val(bm+consoleShape))<1.e-8,"G to E retains dB and Q");
+        click(395,175);
+        point(44,219);
+        key('v');
+        require(val(band(0,0)) && std::abs(val(band(0,0,db))-.75)<1.e-8 &&
+                std::abs(val(band(0,0,q))-p[src+q])<1.e-8,"Console to Graphic");
+        auto ctrlKey=[&](int code) {
+            BYTE old[256]{},keys[256]{};
+            GetKeyboardState(old);
+            keys[VK_CONTROL]=keys[VK_LCONTROL]=0x80;
+            SetKeyboardState(keys);
+            SendMessageW(child,WM_KEYDOWN,code,0);
+            SetKeyboardState(old);
+            render();
+        };
+        p=defaults;
+        const int hf=consoleBand(1,3);
+        p[eqModeB]=p[consoleModelB]=1;
+        p[hf+consoleGain]=.95;
+        p[hf+consoleHz]=.63;
+        recall(p);
+        click(690,175);
+        click(925,320);
+        ctrlKey('C');
+        click(50,175);
+        click(283,175);
+        ctrlKey('V');
+        require(val(src) && plain(src+kind,val(src+kind))==HighShelf &&
+                std::abs(plain(src+hz,val(src+hz))-plain(hf+consoleHz,p[hf+consoleHz]))<.001 &&
+                std::abs(plain(src+db,val(src+db))-18)<.001 &&
+                std::abs(plain(src+q,val(src+q))-smoothQ)<1.e-7,"focused G shelf to Graphic via Ctrl keys");
+        click(1000,175);
+        click(155,225);
+        key('v');
+        require(val(consoleBand(0,0)+consoleGain)==.5,"wrong shelf stays untouched");
+        click(925,225);
+        key('v');
+        require(val(consoleBand(0,3)+consoleGain)==1 && val(hf+consoleGain)==.95,
+                "E gain limit without changing G source");
+        click(143,175);
+        click(91,218); click(611,218);
+        recall(defaults);
+        click(44,219); click(564,219);
+    }
     require(ctl->setComponentState(state(9,defaults))==kResultOk,"restore flat EQs");
     SendMessageW(child,WM_TIMER,1,0);
     render();
@@ -528,7 +650,8 @@ int wmain(int argc,wchar_t** argv)
             val(highB+consoleHz)==before[highB+consoleHz],"Alt-click on frequency resets gain only");
     click(570,175);
     require(!val(bOn) && val(aOn),"dual EQ B bypass");
-    click(570,175);
+    click(766,106); // The bypassed panel is hidden. Use the signal chain.
+    require(val(bOn),"dual EQ B restored from chain");
     click(905,175);
     require(val(eqModeA) && !val(eqModeB),"open EQ B graph from dual view");
     click(175,175);
