@@ -20,14 +20,11 @@ On a drum loop, leave both EQs flat and switch on **Drive**. Choose **Soft** in 
 
 ## Drive modes
 
-One Drive knob sets the amount for all six modes. The value stays put when you change the mode. DundaStrip compares the wet signal to Line at the same Drive and emphasis settings. A smoothed gain adjustment follows the difference in perceived level and applies equally to both channels. It leaves the dry side of Mix untouched. Trim adjusts the blend so you can match the level with bypass.
+**Line** rounds peaks symmetrically. **Tube** saturates the two halves of the waveform differently, adding even harmonics. **Soft** and **Hard** use the same clipping curves as the output stage.
 
-- **Tape** rounds peaks symmetrically, with a strong third harmonic as the input gets louder. Try +15.7 dB on drums.
-- **Color Tube** uses asymmetric saturation, a low-frequency rolloff, a gentle midrange boost and bass shaping. Try +22.8 dB on bass or keys.
+Drive stays at the same setting when you change modes. All four modes cover 0 to +36 dB. The wet level follows Line at the same Drive and emphasis settings, with a shared adjustment for both channels. Allow a moment for levels to settle when switching. Peak levels can still differ. Mix blends the dry and processed signals, and Trim adjusts the result.
 
-All six modes use the full 0 to +36 dB knob range. Turning up Drive can still lower the output as Line rounds off peaks. Allow a moment for levels to settle when switching modes. Individual hits and peak readings can still differ.
-
-![Color Tube with Graphic and Console EQs](ColorTube.png)
+![Tube with Graphic and Console EQs](Tube.png)
 
 ## Drive emphasis
 
@@ -35,7 +32,7 @@ The two fields at the bottom of Drive set the high shelf frequency (100 Hz to 16
 
 Positive emphasis pushes bright sounds into saturation earlier. All frequencies share the same shaper, so a strong cymbal hit can also reduce the bass underneath it. For extreme settings, start with Drive low and bring it up while listening to the full mix.
 
-A +6 dB shelf before saturation gets a matching −6 dB shelf afterwards, with the same frequency and a fixed Q of 0.707. The shelves run at the selected internal sample rate for all six modes and travel with Drive. The frequency is capped at 45% of the host sample rate. The inverse shelf acts on the difference the shaper creates, preserving the dry path. This cancels the linear EQ change while leaving the effect of saturation audible. Drive Mix and Trim follow the shelf pair.
+A +6 dB shelf before saturation gets a matching −6 dB shelf afterwards, with the same frequency and a fixed Q of 0.707. The shelves run at the selected internal sample rate for all four modes and travel with Drive. The frequency is capped at 45% of the host sample rate. The inverse shelf acts on the difference the shaper creates, preserving the dry path. This cancels the linear EQ change while leaving the effect of saturation audible. Drive Mix and Trim follow the shelf pair.
 
 Use EQ A and EQ B for broader tone shaping. For example, cut a boxy resonance before Drive and adjust the brightness independently afterwards. Moving either EQ anywhere in the chain leaves the emphasis pair intact.
 
@@ -163,10 +160,12 @@ Turn on the compressor with its power button, then choose **Clean** or **FET**. 
 - **Soft** and **Hard** use PeakShifter's quadratic knee and hard ceiling. Drive is gain compensated. In either clipping mode, +12 dB Drive corresponds to a −12 dB threshold before level matching, Mix and Trim. Mix blends the delayed dry and processed paths. Trim applies to the blend.
 - In **DundaStrip**, the **Drive / Clip Oversampling** menus control those two stages. Select Off, 2×, 4× or 8× independently for **Live** (default Off) and **Render** (default 4×). Render applies when the VST3 host signals offline processing. Real-time bounces can use Live. Match the settings to hear the same processing in both modes. With **Zero Latency** off, the plug-in adds 40 samples, about 0.83 ms at 48 kHz, including Off and bypass. Continuous edits are smoothed and changes to routing crossfade.
 - Enable **Zero Latency** in the header for tracking. Drive and Clip run at 1× in playback and export, and the strip adds zero samples of delay, even in bypass. Turn it off to restore your Live and Render choices. The switch is saved per instance and stays out of automation. Switch while stopped to avoid a possible interruption as the host updates delay compensation.
-- The FET compressor’s color stage runs at the host sample rate in both modes. Changing the oversampling rate can affect Color Tube’s high-frequency response. Match Live and Render for the closest playback-to-export match.
+- The FET compressor’s color stage runs at the host sample rate in both modes.
 - Mono and stereo, 32-bit and 64-bit sample buffers are supported. The host saves routing and effect parameters. The editor is resizable in hosts supporting VST3 resizing.
 
 ## Updating
+
+Version 0.12.0 simplifies Drive to Line, Tube, Soft and Hard. Saved Tape settings open as Line and Color Tube settings open as Tube. The other Drive controls keep their values. These substitutions can change the sound. Check Drive character automation after updating because hosts can rescale the shorter menu. Keep a copy of your projects and [v0.11.1](https://github.com/raphael-foliveira/DundaStrip/releases/tag/v0.11.1) for exact recall of the removed modes.
 
 Version 0.10.2 smooths the G high shelf around ±16 dB. Existing projects and automation retain their settings. The sound changes only when the G high shelf has more than 15 and less than 17 dB of boost or cut. The high Bell mode and all other bands are unchanged.
 
@@ -176,13 +175,9 @@ Version 0.9.0 adds twin VUs, paired stereo peak meters, colored Console EQ caps,
 
 Version 0.8.1 combines tracking and mixing in **DundaStrip**. Projects using the original DundaStrip open with Zero Latency off. If you used the separate **DundaStrip Zero Latency** entry from v0.8.0, keep a copy of that version to reopen those sessions. It used a different plug-in ID. Back up your projects before saving with 0.8.1 because earlier builds cannot read the new state format.
 
-Version 0.7.3 adds FET compression, retunes Clean and adds Tape and Color Tube. The level matching on these two Drive modes follows the attack and decay of a sound. It responds more slowly to sustained sounds. With oversampling on, all modes now use the same oversampling rate as Line for level comparisons. Peaks can still differ, especially on Color Tube. Check downstream compression and clipping when switching modes.
+Version 0.7.3 added FET compression and retuned Clean.
 
 Projects from 0.6.4 open in Clean with their saved settings. Check the compressor timing and Drive trim by ear. Save a separate copy if you need to roll back. Version 0.6.4 cannot read states saved by 0.7.3.
-
-If you used a 0.7.x preview, recheck Trim on Tape and Color Tube at high Drive. The new level matching can make them quieter than in 0.7.1.
-
-
 
 Version 0.6.4 opens with both EQs visible. Projects from 0.5.0 and earlier retain their settings and open in Graphic mode. Save a separate project copy if you may need to roll back. Version 0.5.0 cannot read states saved by 0.6.x.
 

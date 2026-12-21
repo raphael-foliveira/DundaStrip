@@ -229,6 +229,25 @@ int wmain(int argc,wchar_t** argv)
         require(ctl->setParamNormalized(character,old/3.)==kResultOk &&
                 plain(character,val(character))==styles[old],"old drive automation");
     }
+    ParameterInfo driveList{};
+    require(ctl->getParameterInfo(character,driveList)==kResultOk && driveList.stepCount==3 &&
+            (driveList.flags&ParameterInfo::kIsList),"Drive exposes four host choices");
+    const wchar_t* driveNames[]={L"Line",L"Tube",L"Soft",L"Hard"};
+    for(int i=0;i<4;++i) {
+        String128 name{};
+        require(ctl->getParamStringByValue(character,i/3.,name)==kResultOk &&
+                std::wcscmp(reinterpret_cast<const wchar_t*>(name),driveNames[i])==0,"Drive order");
+    }
+    for(int old=0;old<6;++old) {
+        constexpr int fallback[]={Line,Line,Tube,SoftDrive,Tube,HardDrive};
+        auto prev=defaults;
+        prev[character]=old/5.;
+        prev[amount]=.42; prev[mix]=.64; prev[makeup]=.55; prev[emphasisGain]=.6;
+        require(ctl->setComponentState(state(14,prev,0))==kResultOk &&
+                plain(character,val(character))==fallback[old],"six-mode Drive migration");
+        for(int id:{amount,mix,makeup,emphasisGain})
+            require(val(id)==prev[id],"keep shared Drive settings");
+    }
     require(ctl->setComponentState(state(11,defaults))==kResultOk,"new defaults");
     String128 label{};
     double normalized=0;
@@ -1083,13 +1102,13 @@ int wmain(int argc,wchar_t** argv)
     require(movements>=3 && val(fetInput)>previousInput,"GR stays live during FET Input drag");
     SendMessageW(child,WM_LBUTTONUP,0,MAKELPARAM(616,708));
     require(ctl->setParamNormalized(fetInput,previousInput)==kResultOk,"restore FET Input");
-    for(int style:{Tape,ColorTube}){
+    for(int style:{SoftDrive,Tube}){
         patch[character]=specs[character].norm(style);
         require(component->setState(state(11,patch))==kResultOk,"new drive audio state");
         require(ctl->setComponentState(state(11,patch))==kResultOk && val(amount)==patch[amount] &&
                 val(character)==patch[character],"drive state with shared gain");
         run(48);
-        int pic=style==Tape?20:21;
+        int pic=style==SoftDrive?20:21;
         render(argc>pic?argv[pic]:nullptr);
     }
     require(f->countClasses()==2,"only one processor and its controller");

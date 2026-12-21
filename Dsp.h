@@ -1,6 +1,5 @@
 #pragma once
 #include "Params.h"
-#include "DriveModels.h"
 #include "LevelMeter.h"
 #include "PinkCalibration.h"
 #include "BellCalibration.h"
@@ -456,90 +455,25 @@ struct CompressorSettings {
     }
 };
 
-struct ColorSettings {
-    ColorCurve curve;
-    std::array<Biquad,5> pre{};
-    std::array<Biquad,4> post{};
-    double rate=0;
-    void set(double sr,double drive) {
-        if (rate!=sr) {
-            rate=sr;
-            // Fit the low-level response separately from the distortion.
-            // Split the upper rolloff around the asymmetric stage so new
-            // harmonics see only the output half. Keep the cutoff in Hz.
-            auto tune=[sr](double at44,double at48,double at96){
-                if (sr<48000) return at44+std::max(0.,(sr-44100)/3900)*(at48-at44);
-                return at48+std::min(1.,(sr-48000)/48000)*(at96-at48);
-            };
-            pre[0]=passSection(std::tan(pi*23.6/sr),1/.736,true);
-            pre[1]=bellSection(sr,1200,1.45,1.46);
-            pre[2]=shelfSection(sr,std::min(.41*sr,tune(13880,18200,12800)),
-                                tune(5.21,2.895,2.91),tune(.444,.209,.44),false);
-            double k=std::tan(pi*std::min(.435,19000/sr));
-            pre[3]=post[0]=passSection(k,1/tune(.691,.803,.564),false);
-            pre[4]=post[1]=passSection(k,1/tune(.691,.803,1.257),false);
-            // DC rejection and gentle bass lift after the nonlinear stage.
-            post[2]=butter(sr,1.3,1,true)[0];
-            double b=std::tan(pi*116/sr),a=gain(2.39/2),den=1+b/a;
-            post[3]={(1+b*a)/den,(b*a-1)/den,0,(b/a-1)/den,0};
-            auto normalize=[sr](auto& bank) {
-                double dbs=0;
-                for(const auto& section:bank) dbs+=responseDb(section,sr,1000);
-                double g=gain(-dbs);
-                bank[0].b0*=g; bank[0].b1*=g; bank[0].b2*=g;
-            };
-            normalize(pre);
-            normalize(post);
-        }
-        curve.set(drive);
-    }
-};
-
 struct DriveMatchSettings {
-    Biquad highPass{},shelf{},audible{},pre{},post{};
-    double rate=0,decay=0,slew=0,initialSlew=0,settle=0,nominal=1;
-    double shortDecay=0,longDecay=0,hitSlew=0,tailSlew=0,sustainSlew=0;
-    int interval=8;
-    bool limitBandwidth=false;
-    void update(double sr,int style,double dbs,bool emphasis,double freq,double boost) {
-        limitBandwidth=sr>48000 && (style==Tape || style==ColorTube);
+    Biquad highPass{},shelf{},pre{},post{};
+    double rate=0,decay=0,slew=0,initialSlew=0,settle=0;
+    void update(double sr,bool emphasis,double freq,double boost) {
         if(rate!=sr) {
             rate=sr;
             // Approximate K weighting for the detector only. Ignore DC and
             // give brighter harmonics more weight than their raw RMS.
             highPass=passSection(std::tan(pi*38/sr),2.,true);
             shelf=shelfSection(sr,1682,4,.707,false);
-            // At high host rates ultrasonic noise can dominate a bright
-            // attack while Color Tube rolls those frequencies off.
-            if(sr>48000) audible=passSection(std::tan(pi*20000/sr),std::sqrt(2.),false);
             decay=std::exp(-1/(.55*sr));
             slew=-std::expm1(-1/(.13*sr));
             initialSlew=-std::expm1(-1/(.003*sr));
             settle=-std::expm1(-1/(.022*sr));
-            shortDecay=std::exp(-1/(.0025*sr));
-            longDecay=std::exp(-1/(.040*sr));
-            hitSlew=-std::expm1(-1/(.00058*sr));
-            tailSlew=-std::expm1(-1/(.0016*sr));
-            sustainSlew=-std::expm1(-1/(.021*sr));
-            interval=std::max(1,int(std::round(sr/6000.)));
         }
         if(emphasis) {
             pre=shelfSection(sr,std::min(.45*sr,freq),boost,std::sqrt(.5),false);
             post=pre.inverse();
         }
-        // Start near the expected difference for music. Measuring residual
-        // error after this trim lets automation move without waiting for
-        // the slow averaging window to catch up with the Drive knob.
-        constexpr double tape[]={1.1,1.4,2,3,4.4,6.3,9,13,18};
-        constexpr double color[]={1.9,2.3,3,4.4,6.2,9,13,17.5,22.5};
-        double trim=0;
-        if(style==Tape || style==ColorTube) {
-            const auto& curve=style==Tape?tape:color;
-            double position=dbs/4.5;
-            int i=std::min(7,int(position));
-            trim=curve[i]+(curve[i+1]-curve[i])*(position-i);
-        }
-        nominal=gain(-trim);
     }
 };
 
@@ -558,8 +492,6 @@ struct Settings {
     int os=0;
     bool emphasize=false;
     Biquad preShelf{}, postShelf{};
-    TapeCurve tape;
-    ColorSettings color;
     DriveMatchSettings match;
     double in=1, out=1, limit=1, drive=1, wet=1, trim=1, dc=0;
     CompressorSettings compressor;
@@ -627,13 +559,10 @@ struct Settings {
         const int previousOS=os;
         os=int(p(offline?renderOS:liveOS));
         const bool internalRateChanged=rateChanged || previousOS!=os;
-        if (mode==Tape && changed({character,amount})) tape.set(v[amount]);
-        if (mode==ColorTube && (internalRateChanged || changed({character,amount})))
-            color.set(rate*(1<<os),v[amount]);
         emphasize=on[Drive] && v[emphasisOn]>=.5 && v[emphasisGain]!=.5;
         const bool emphasisChanged=changed({driveOn,emphasisOn,emphasisHz,emphasisGain});
         if (on[Drive] && mode!=Line && (emphasisChanged || changed({character,amount})))
-            match.update(rate,mode,p(amount),emphasize,p(emphasisHz),p(emphasisGain));
+            match.update(rate,emphasize,p(emphasisHz),p(emphasisGain));
         if (emphasize && (internalRateChanged || emphasisChanged)) {
             const double f=std::min(rate*.45,p(emphasisHz));
             preShelf=shelfSection(rate*(1<<os),f,p(emphasisGain),std::sqrt(.5),false);
@@ -722,7 +651,6 @@ struct MatchResampler {
 // unchanged, including its top octave, after a 20 sample delay at each stage.
 struct Shaper {
     FilterState pre{},post{};
-    std::array<FilterState,9> colorState{};
     std::array<double,21> history{};
     std::array<double,2*maxTaps> delta{};
     int head=0, residual=0;
@@ -776,24 +704,7 @@ struct Shaper {
             if (emphasis) u=pre.process(u,s.preShelf);
             if(reference)
                 reference->push(clean,u,s,nextHead,taps,kernel,phase==0);
-            if (!final && s.mode==Tape) {
-                double y=s.tape.process(u);
-                if (std::abs(u)>1.e-7)
-                    peaks.saturation=std::max(peaks.saturation,s.wet*(1-y/(s.tape.linear*u)));
-                d=y-u;
-            } else if (!final && s.mode==ColorTube) {
-                const auto& color=s.color;
-                double key=u;
-                for (int i=0;i<5;++i) key=colorState[i].process(key,color.pre[i]);
-                double y=color.curve.process(key);
-                // Measure at the transfer curve, excluding EQ, phase
-                // rotation and makeup. Zero crossings cannot light it.
-                if (std::abs(key)>1.e-7)
-                    peaks.saturation=std::max(peaks.saturation,
-                        s.wet*(1-y/(key*color.curve.input*color.curve.output)));
-                for (int i=0;i<4;++i) y=colorState[5+i].process(y,color.post[i]);
-                d=y-u;
-            } else if (!final && (s.mode==Line || s.mode==Tube)) {
+            if (!final && (s.mode==Line || s.mode==Tube)) {
                 double z=u*s.drive;
                 if (s.mode==Line) {
                     // Symmetric, unity small-signal slope with a rounded overload.
@@ -814,7 +725,7 @@ struct Shaper {
             }
             // Compare the mixed transfer to unity before trim and DC removal.
             // A tube's expanding half-cycle is not attenuation.
-            if (!final && s.mode!=Tape && s.mode!=ColorTube && std::abs(u)>1.e-7)
+            if (!final && std::abs(u)>1.e-7)
                 peaks.saturation=std::max(peaks.saturation,-s.wet*d/u);
             if (!final && s.mode==Tube) d-=bias;
             // PeakShifter's matched pair at the internal sample rate:
@@ -842,9 +753,8 @@ struct Shaper {
 // user trim, downstream clipper or compressor.
 struct DriveMatch {
     struct Detector {
-        FilterState hp{},shelf{},audible{};
+        FilterState hp{},shelf{};
         double energy(double x,const DriveMatchSettings& m) {
-            if(m.limitBandwidth) x=audible.process(x,m.audible);
             const double y=shelf.process(hp.process(x,m.highPass),m.shelf);
             return y*y;
         }
@@ -854,44 +764,6 @@ struct DriveMatch {
     FilterState pre[2]{},post[2]{};
     double refPower=0,wetPower=0,correction=1,target=1;
     int tick=0,active=0,quiet=0;
-    double recent=0,average=0,envelope=0,follow=0,window=0;
-
-    // Tape and Color Tube let more of an attack through than Line. A
-    // whole-phrase average lets that attack turn down the entire decay.
-    // Use the dry envelope to choose the time scale independently of tone.
-    double matchEnvelope(double input,double ref,double signal,const DriveMatchSettings& m) {
-        recent+=(1-m.shortDecay)*(input-recent);
-        envelope+=(1-m.shortDecay)*(recent-envelope);
-        average+=(1-m.longDecay)*(input-average);
-        if(input>=1.e-10) quiet=0;
-        else if(quiet<.006*m.rate) ++quiet;
-        if(quiet>=.006*m.rate) {
-            // Return to the nominal trim in gaps so that the quiet end
-            // of one hit never sets the starting gain of the next one.
-            tick=active=0;
-            refPower=wetPower=0;
-            target=1;
-            follow=m.hitSlew;
-        } else {
-            if(active<.05*m.rate) ++active;
-            if(active==1) window=m.shortDecay;
-            refPower=window*refPower+ref;
-            wetPower=window*wetPower+signal;
-            if(++tick>=m.interval) {
-                tick=0;
-                // Smooth the falling envelope twice to avoid reacting to
-                // each zero crossing of a sustained bass note.
-                bool hit=active<.003*m.rate || recent>2.4*average;
-                bool changing=hit || active<.045*m.rate || envelope<.45*average;
-                window=changing?m.shortDecay:m.longDecay;
-                follow=hit?m.hitSlew:changing?m.tailSlew:m.sustainSlew;
-                if(refPower>1.e-10 && wetPower>1.e-10)
-                    target=std::clamp(std::sqrt(refPower/wetPower),.35,1./m.nominal);
-            }
-        }
-        correction+=follow*(target-correction);
-        return std::min(1.,m.nominal*correction);
-    }
 
     double process(const Pair& dry,const Pair& wet,int channels,const Settings& s,bool useResampled) {
         const auto& m=s.match;
@@ -907,10 +779,8 @@ struct DriveMatch {
                 line=dry[c]+d;
             }
             ref+=reference[c].energy(line,m);
-            signal+=actual[c].energy(wet[c]*m.nominal,m);
+            signal+=actual[c].energy(wet[c],m);
         }
-        if(s.mode==Tape || s.mode==ColorTube)
-            return matchEnvelope(input,ref,signal,m);
         // Stop the averaging window in gaps. After a long rest, let the
         // next phrase establish its own level without learning filter tails.
         if (input>=1.e-10) quiet=0;
@@ -925,10 +795,10 @@ struct DriveMatch {
             if(++tick==32) {
                 tick=0;
                 if(refPower>1.e-9 && wetPower>1.e-9) {
-                    target=std::clamp(std::sqrt(refPower/wetPower),.35,1./m.nominal);
-                    // Ignore differences below 0.05 dB on unity-gain modes.
+                    target=std::clamp(std::sqrt(refPower/wetPower),.35,1.);
+                    // Ignore differences below 0.05 dB when matching levels.
                     // This keeps quiet, unclipped signals bit-transparent.
-                    if(m.nominal==1 && target>.99426) target=1;
+                    if(target>.99426) target=1;
                     if(active<.35*m.rate) active+=32;
                 }
             }
@@ -937,7 +807,7 @@ struct DriveMatch {
         // so the gain doesn't chase individual notes in a phrase.
         double speed=active<.012*m.rate?m.initialSlew:active<.35*m.rate?m.settle:m.slew;
         correction+=speed*(target-correction);
-        return std::min(1.,m.nominal*correction);
+        return std::min(1.,correction);
     }
 };
 
@@ -1000,7 +870,6 @@ struct Chain {
             shaper->delta.fill(0);
             shaper->head=shaper->residual=0;
             shaper->pre=shaper->post={};
-            shaper->colorState={};
         }
     }
     void resetFilters() {
@@ -1107,7 +976,7 @@ class Engine {
         else if(hadEmphasis!=current.s.emphasize) {
             // Crossing zero emphasis while dragging must not empty the FIR
             // history or change the gain on a hit already in progress.
-            if(current.s.os || current.s.mode==Tape || current.s.mode==ColorTube) {
+            if(current.s.os) {
                 for(auto& ref:current.match.resampled) ref.post={};
                 for(auto& f:current.match.pre) f={};
                 for(auto& f:current.match.post) f={};
@@ -1121,8 +990,6 @@ class Engine {
             current.match.wetPower*=retain*retain;
             current.match.active=std::min(current.match.active,int(.05*rate));
         }
-        if (previousMode!=current.s.mode || !current.s.on[Drive])
-            for (auto& shaper:current.drive) shaper.colorState={};
         if (wasFet!=current.s.compressor.fet || !current.s.on[Comp]) current.compressor={};
         if (!current.s.on[Gate]) current.gate={};
         if (current.s.os!=previous) current.clearResamplers();

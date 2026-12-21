@@ -18,9 +18,9 @@ void testCachedSettings(Check check)
         if (i==4) v[eqModeA]=1;
         if (i==5) v[consoleBand(0,1)+consoleGain]=.85;
         if (i==7) v[hpSlope]=1;
-        if (i==8) { v[driveOn]=1; v[character]=specs[character].norm(Tape); }
+        if (i==8) { v[driveOn]=1; v[character]=specs[character].norm(SoftDrive); }
         if (i==10) v[emphasisGain]=.75;
-        if (i==11) v[character]=specs[character].norm(ColorTube);
+        if (i==11) v[character]=specs[character].norm(Tube);
         if (i==12) v[amount]=.68;
         if (i==14) v[liveOS]=1;
         if (i==16) v[emphasisOn]=0;
@@ -47,10 +47,10 @@ void testCachedSettings(Check check)
             checkBiquad(cached.preShelf,fresh.preShelf,"cached pre shelf");
             checkBiquad(cached.postShelf,fresh.postShelf,"cached post shelf");
         }
-        if(cached.mode==ColorTube) {
-            for(int n=0;n<5;++n) checkBiquad(cached.color.pre[n],fresh.color.pre[n],"cached Color Tube coloration");
-            for(int n=0;n<4;++n) checkBiquad(cached.color.post[n],fresh.color.post[n],"cached Color Tube coloration");
-            check(cached.color.curve.process(.35)==fresh.color.curve.process(.35),"cached Color Tube curve");
+        if(cached.on[Drive] && cached.mode!=Line) {
+            checkBiquad(cached.match.highPass,fresh.match.highPass,"cached Drive weighting");
+            checkBiquad(cached.match.shelf,fresh.match.shelf,"cached Drive shelf");
+            if(cached.emphasize) checkBiquad(cached.match.pre,fresh.match.pre,"cached Drive reference emphasis");
         }
         check(cached.compressor.attackRate==fresh.compressor.attackRate &&
               cached.compressor.releaseRate==fresh.compressor.releaseRate &&

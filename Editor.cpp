@@ -675,9 +675,7 @@ private:
     void choose(int id) {
         HMENU menu=CreatePopupMenu();
         if (!menu) return;
-        constexpr int driveOrder[]={Line,Tube,Tape,ColorTube,SoftDrive,HardDrive};
-        for (int index=0;index<=specs[id].steps();++index) {
-            int i=id==character?driveOrder[index]:index;
+        for (int i=0;i<=specs[id].steps();++i) {
             Str label=wide(specs[id].options[i]);
             if (id==hpSlope || id==lpSlope) label+=L" dB/oct";
             AppendMenuW(menu,MF_STRING|(plain(id,v[id])==i?MF_CHECKED:0),i+1,label.c_str());
@@ -1965,7 +1963,7 @@ private:
             else if (isPass(bandShape(v,band(side,selection[side]))))
                 tip=L"Drag horizontally for cutoff    ·    Drag vertically or scroll for resonance    ·    Q 0.707 gives a smooth Butterworth roll-off";
             a.text(tip,20,650,922,24,11.7f,dim,false,false);
-            a.text(L"DundaStrip   0.11.1",1073,650,120,24,11,muted,true);
+            a.text(L"DundaStrip   0.12.0",1073,650,120,24,11,muted,true);
         }
     }
     void draw(HDC dc)

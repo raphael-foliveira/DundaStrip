@@ -333,14 +333,13 @@ void testDriveModels()
     v[driveOn]=1; v[clipOn]=0;
     Fir fir; fir.prepare();
     Peaks peaks;
-    for(int style:{Tape,ColorTube}){
+    for(int style:{Line,Tube,SoftDrive,HardDrive}){
         v[character]=specs[character].norm(style);
-        v[amount]=style==Tape?.436:.6329;
+        v[amount]=.5;
         Engine e;
         Settings p; p.update(v,48000);
         Shaper drive;
-        // Project the steady output onto the first three harmonics. Phase
-        // is free because the tube filters and the fixed delay rotate it.
+        // Project the raw shaper output onto the first three harmonics.
         double re[3]{},im[3]{};
         for(int i=0;i<48000;++i){
             double angle=2*pi*i/48;
@@ -353,10 +352,12 @@ void testDriveModels()
         double f=std::hypot(re[0],im[0]);
         double fundamental=level(f/12000)+12,h2=std::hypot(re[1],im[1])/f,h3=std::hypot(re[2],im[2])/f;
         std::printf("Drive %d fundamental %+.3f dB, H2 %.3f%% H3 %.3f%%\n",style,fundamental,100*h2,100*h3);
-        if(style==Tape)
-            check(std::abs(fundamental-.37)<.06 && h2<1e-6 && std::abs(h3-.0372)<.001,"Tape calibration");
+        if(style==Line)
+            check(h2<1.e-6 && std::abs(h3-.1684)<.001,"Line harmonic signature");
+        else if(style==Tube)
+            check(std::abs(h2-.1154)<.001 && std::abs(h3-.1525)<.001,"Tube harmonic signature");
         else
-            check(std::abs(fundamental-1.72)<.1 && std::abs(h2-.059)<.003 && std::abs(h3-.069)<.003,"Color Tube calibration");
+            check(h2<1.e-6 && h3>.1,"symmetric clipping harmonics");
         for(double sr:{32000.,44100.,48000.,96000.,192000.}) for(int os=0;os<=3;++os){
             e.prepare(sr);
             auto p=v;
@@ -383,7 +384,7 @@ void testDriveMatching()
     auto v=defaults;
     v[driveOn]=1; v[clipOn]=0;
     DriveMatchSettings weighting;
-    weighting.update(48000,Line,0,false,0,0);
+    weighting.update(48000,false,0,0);
     for(double amplitude:{.025,.25}) for(double driveDb:{18.,36.}) {
         Engine e;
         e.prepare(48000);
@@ -408,7 +409,7 @@ void testDriveMatching()
         }
     }
     // Verify one shared wet gain and the order of matching, Mix and Trim.
-    v[character]=specs[character].norm(ColorTube);
+    v[character]=specs[character].norm(Tube);
     v[mix]=.5; v[makeup]=specs[makeup].norm(3);
     Settings s; s.update(v,48000);
     Shaper raw[2];
@@ -428,49 +429,6 @@ void testDriveMatching()
         check(std::abs(wet[0]*matched[1]-wet[1]*matched[0])<1.e-12,"stereo-linked wet gain before Mix and Trim");
     }
     std::puts("Drive level matching, live switching, stereo Mix and Trim passed");
-}
-
-void testDriveDecay()
-{
-    // A full-hit average can hide a louder attack and a quieter tail.
-    // Compare each region of a repeated, decaying noise burst separately.
-    auto v=defaults;
-    v[driveOn]=1; v[clipOn]=0;
-    for(int sr:{48000,96000}) for(int os:{0,2}) for(double dbs:{18.,27.,36.}) {
-        v[amount]=specs[amount].norm(dbs);
-        v[liveOS]=os/3.;
-        DriveMatchSettings weighting;
-        // Use the same audible bandwidth for the reference and both modes.
-        weighting.update(sr,Tape,dbs,false,0,0);
-        double reference[3]{};
-        int period=sr/2;
-        for(int mode:{Line,Tape,ColorTube}) {
-            v[character]=specs[character].norm(mode);
-            Engine e;
-            e.prepare(sr); e.reset(v);
-            DriveMatch::Detector meter;
-            double sum[3]{};
-            unsigned seed=17;
-            for(int i=0;i<period+sr/5+latency;++i) {
-                if(i==period) seed=17;
-                seed=1664525u*seed+1013904223u;
-                double t=double(i%period)/sr;
-                double n=seed/2147483648.-1;
-                double x=.24*(n*(std::exp(-16*t)+2*std::exp(-330*t))+
-                              std::sin(2*pi*187*t)*std::exp(-23*t));
-                double y=e.process({t<.32?x:0.,0},1)[0];
-                double energy=meter.energy(y,weighting);
-                int k=i-period-latency;
-                if(k>=0) sum[k<sr/200?0:k<sr/10?1:2]+=energy;
-            }
-            for(int j=0;j<3;++j) {
-                if(mode==Line) reference[j]=sum[j];
-                double error=10*std::log10(sum[j]/reference[j]);
-                check(std::abs(error)<(j==0?2.:1.),"Drive hit, body and decay follow Line");
-            }
-        }
-    }
-    std::puts("Tape and Color Tube attack, body and decay passed");
 }
 
 void testCompressors()
@@ -589,7 +547,7 @@ void zeroLatencyTests() {
         }
         auto v=defaults;
         v[driveOn]=v[compOn]=v[compMode]=1;
-        v[character]=specs[character].norm(ColorTube);
+        v[character]=specs[character].norm(Tube);
         auto alternate=v;
         alternate[liveOS]=alternate[renderOS]=1;
         e.reset(alternate,true);
@@ -644,7 +602,6 @@ int main()
     testIdleFir(check);
     testDriveModels();
     testDriveMatching();
-    testDriveDecay();
     testCompressors();
     testAnalogue();
     testPassBands();
@@ -927,7 +884,7 @@ int main()
         check(encode(route)==i && gateIndex(route)==slot,"route roundtrip");
         std::sort(route.begin(),route.end());
         check(route==decode(0,6),"route permutation");
-        v[routing]=i/719.; v[character]=specs[character].norm(i%6);
+        v[routing]=i/719.; v[character]=specs[character].norm(i%(specs[character].steps()+1));
         e.set(v);
         for (int j=0;j<750;++j) {
             y=e.process({std::sin(.05*j),.33*std::cos(.08*j)},2);
