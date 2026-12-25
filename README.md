@@ -4,7 +4,7 @@
 
 [Download the Windows VST3](https://github.com/raphael-foliveira/DundaStrip/releases/latest) · [Installation](#installation) · [Controls](#graphic-eq) · [Build from source](#rebuild-and-verify)
 
-Drag the high-pass filter, low-pass filter, gate, two EQs, Drive, and compressor into any of 5,040 orders. Input gain stays first and the output clipper stays last. Each EQ offers a [six-band Graphic EQ](#graphic-eq) and a [four-band Console EQ](#console-eq). Drive has its own matched high shelves for frequency-selective saturation.
+Drag the high-pass filter, low-pass filter, gate, two EQs, Drive, and compressor into any order. Input gain stays first and the output clipper stays last. Each EQ offers a [six-band Graphic EQ](#graphic-eq) and a [four-band Console EQ](#console-eq). Drive has its own matched high shelves for frequency-selective saturation.
 
 ![Graphic EQ A and Console EQ B beside each other](Example.png)
 

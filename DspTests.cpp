@@ -895,5 +895,5 @@ int main()
     e.reset(v);
     for (int i=0;i<200;++i)
         check(e.process({2,-3},2)==(i<40?Pair{}:Pair{2,-3}),"delayed bypass");
-    std::puts("5040 routes, gate, polarity, filter slopes, EQ, stereo, clip, bypass passed");
+    std::puts("All routes, gate, polarity, filter slopes, EQ, stereo, clip, bypass passed");
 }
