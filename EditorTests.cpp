@@ -1123,6 +1123,21 @@ int wmain(int argc,wchar_t** argv)
     auto tracking=defaults;
     tracking[liveOS]=1./3;
     tracking[renderOS]=2./3;
+    auto colored=tracking;
+    colored[compOn]=colored[compMode]=colored[fetRatio]=colored[driveOn]=1;
+    for (int os=1;os<=3;++os) {
+        // Start each impulse with empty histories, outside the preset crossfade.
+        audio->setProcessing(false);
+        colored[liveOS]=os/3.;
+        load(colored);
+        require(audio->setProcessing(true)==kResultOk,"start FET impulse");
+        std::fill_n(l,512,0.f); std::fill_n(r,512,0.f);
+        l[0]=.25f;
+        ib.silenceFlags=ob.silenceFlags=0;
+        require(audio->getLatencySamples()==40 && audio->process(process)==kResultOk,"FET reported delay");
+        require(std::max_element(ol,ol+512)==ol+40 && ol[40]>.1f,"FET + Drive + Clip impulse alignment");
+        for (float x:orr) require(x==0,"no FET channel bleed");
+    }
     load(tracking);
     auto impulse=[&](int delay) {
         std::fill_n(l,512,0.f); std::fill_n(r,512,0.f);

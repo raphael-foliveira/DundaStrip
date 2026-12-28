@@ -889,6 +889,8 @@ private:
                 next=L"Alt-drag Input or Output to move the other gain by the opposite amount. Hold Shift for fine adjustment.";
             if (h.action==Menu && h.id==character)
                 next=L"Wet levels follow Line at the same Drive setting. Use Trim to match bypass.";
+            if (h.action==Menu && (h.id==liveOS || h.id==renderOS))
+                next=L"Drive and Clip use the selected rate. FET saturation runs at 2× whenever oversampling is enabled.";
             if (h.action==Dial && h.id==fetMix)
                 next=L"Blend dry and compressed audio. Output trims the wet side before the blend.";
             if (h.action==Dial && speedDial(h.id))
@@ -1255,7 +1257,7 @@ private:
         vuFace(a,0);
         vuFace(a,1);
         railFace(a);
-        a.text(L"DRIVE / CLIP OVERSAMPLING",529,6,190,20,10.5f,zero?muted:dim,true);
+        a.text(L"OVERSAMPLING",529,6,190,20,10.5f,zero?muted:dim,true);
         for (int i=0;i<2;++i) {
             int id=i?renderOS:liveOS;
             float x=i?618:529,w=i?101:84;
@@ -1963,7 +1965,7 @@ private:
             else if (isPass(bandShape(v,band(side,selection[side]))))
                 tip=L"Drag horizontally for cutoff    ·    Drag vertically or scroll for resonance    ·    Q 0.707 gives a smooth Butterworth roll-off";
             a.text(tip,20,650,922,24,11.7f,dim,false,false);
-            a.text(L"DundaStrip   0.12.0",1073,650,120,24,11,muted,true);
+            a.text(L"DundaStrip   0.13.0",1073,650,120,24,11,muted,true);
         }
     }
     void draw(HDC dc)

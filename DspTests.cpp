@@ -530,6 +530,97 @@ void testCompressors()
     }
 }
 
+void testFetOversampling() {
+    for(int i=-5000;i<=5000;++i) {
+        double x=i*.001;
+        check(std::abs(x+FetColor::residual(x)-std::tanh(x))<1.e-9,"FET transfer accuracy");
+    }
+    auto v=defaults;
+    v[compOn]=v[compMode]=v[fetRatio]=1;
+    v[fetInput]=specs[fetInput].norm(12);
+    v[fetAttack]=v[fetRelease]=0;
+    v[clipOn]=0;
+    auto fold=[&](int os,bool render) {
+        auto p=v;
+        p[render?renderOS:liveOS]=os/3.;
+        Engine e;
+        e.prepare(48000);
+        e.reset(p,render);
+        std::complex<double> fundamental{},spur{};
+        for(int i=0;i<52800;++i) {
+            double phase=2*pi*(i%48)/48;
+            double y=e.process({gain(-3)*std::sin(11*phase),0},1)[0];
+            if(i>=48000) {
+                fundamental+=y*std::polar(1.,11*phase);
+                spur+=y*std::polar(1.,15*phase);
+            }
+        }
+        return level(std::abs(spur/fundamental));
+    };
+    double base=fold(0,false), improved=fold(1,false);
+    std::printf("FET All, 11 kHz tone, 15 kHz spur %.2f -> %.2f dBc\n",base,improved);
+    check(improved<base-32 && improved<-75,"FET reduces foldback");
+    check(improved==fold(2,true) && improved==fold(3,false),"FET fixed 2x across live and render rates");
+
+    for(int sr:{44100,48000,96000,192000}) {
+        auto p=v;
+        p[liveOS]=1;
+        Settings a,b;
+        a.update(v,sr); b.update(p,sr);
+        Compressor plain,filtered;
+        for(int i=0;i<4096;++i) {
+            Peaks pa,pb;
+            Pair x{.6*std::sin(.25*i),-.4*std::cos(.54*i)},y=x;
+            plain.process(x,2,a,pa);
+            filtered.process(y,2,b,pb);
+            check(pa.compression==pb.compression && plain.gr==filtered.gr,"unchanged FET detector");
+        }
+    }
+    Engine wet,dry,half;
+    for(auto* e:{&wet,&dry,&half}) e->prepare(48000);
+    for(int flags=0;flags<8;++flags) for(int os=1;os<=3;++os) {
+        auto p=v;
+        p[driveOn]=flags&1; p[clipOn]=(flags>>1)&1;
+        p[routing]=(flags>>2)&1;
+        p[liveOS]=os/3.;
+        p[mix]=0; // Run the Drive path with a known dry reference.
+        p[fetOutput]=specs[fetOutput].norm(-12);
+        wet.reset(p); p[fetMix]=0; dry.reset(p); p[fetMix]=.5; half.reset(p);
+        for(int i=0;i<512;++i) {
+            auto signal=[](int n){return n<0?0.:n==0?.2:n<96?0.:.16*std::cos(.37*n);};
+            double u=signal(i),ref=signal(i-latency);
+            Pair x{u,-u};
+            auto w=wet.process(x,2),d=dry.process(x,2),h=half.process(x,2);
+            check(d[0]==ref && d[1]==-ref,"FET dry delay");
+            check(std::abs(h[0]-.5*(w[0]+ref))<1.e-12 && h[1]==-h[0],"2x FET parallel alignment");
+            if(i<96) check((std::abs(w[0])>.1)==(i==latency),"2x FET impulse peak");
+        }
+    }
+    // Switch FIR lengths repeatedly on a continuous signal, including
+    // transitions into and out of a fully dry compressor.
+    auto p=defaults;
+    p[compOn]=p[compMode]=p[driveOn]=1;
+    p[liveOS]=1./3;
+    p[mix]=0;
+    wet.reset(p);
+    for(int i=0;i<26000;++i) {
+        if(i==1000) p[driveOn]=0;
+        if(i==2000) p[clipOn]=0;
+        if(i==3000) p[fetMix]=0;
+        if(i==11000) p[fetMix]=1;
+        if(i==13000) p[driveOn]=p[clipOn]=1;
+        if(i==15000) p[liveOS]=0;
+        if(i==17000) p[liveOS]=1;
+        if(i==19000) p[fetRatio]=1;
+        if(i==21000) p[compOn]=0;
+        if(i==23000) p[compOn]=1;
+        wet.set(p);
+        auto y=wet.process({.01*std::sin(.6*i),0},2);
+        if(i>96) check(std::abs(y[0]-.01*std::sin(.6*(i-latency)))<1.e-6 && y[1]==0,
+                       "FET topology switch preserves timing");
+    }
+}
+
 void zeroLatencyTests() {
     Engine e(true), live(true);
     for (int rate:{44100,48000,96000,192000}) {
@@ -603,6 +694,7 @@ int main()
     testDriveModels();
     testDriveMatching();
     testCompressors();
+    testFetOversampling();
     testAnalogue();
     testPassBands();
     testEmphasis();

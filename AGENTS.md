@@ -42,8 +42,10 @@ original performance work. Zero Latency is now a toggle in the same plug-in.
 
 - Normal mode reports and produces 40 samples of delay even in bypass or
   with oversampling off. Zero Latency uses 1x for playback and render with
-  zero delay. Live/Render oversampling applies to Drive and Clip. FET runs
-  at the host rate. Check reported latency against an impulse in both modes.
+  zero delay. Drive and Clip use the selected Live/Render rate. When
+  oversampling is enabled, FET saturation runs at 2x and borrows eight
+  samples from those stages. Keep detection at the host rate. Test impulse
+  alignment in both modes and with all three stages active.
 - Keep parameter IDs stable in `Params.h` and reserve retired IDs. Migrate
   older states in `Plugin.cpp` when stored values change meaning. Test
   preset recall and normalized host automation separately.

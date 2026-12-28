@@ -9,6 +9,10 @@
 namespace dundastrip {
 constexpr double pi=3.14159265358979323846;
 constexpr int latency=40;
+constexpr int fetDelay=8;
+constexpr int shaperDelay=latency/2;
+constexpr int sharedDelay=(latency-fetDelay)/2;
+static_assert(2*sharedDelay+fetDelay==latency && fetDelay==8);
 inline double gain(double decibels) { return std::pow(10.,decibels*.05); }
 inline double level(double x) { return 20*std::log10(std::max(1e-12,x)); }
 
@@ -416,6 +420,7 @@ inline double compressionDb(double over,double slope,double width)
 struct CompressorSettings {
     bool fet=false, all=false;
     double input=1, output=1, blend=1, color=0;
+    std::array<double,4> midpoint{};
     double powerRate=0, rmsWeight=0, memoryRate=0, tailRate=0;
     double loop=0, onset=0, attackRate=0, releaseRate=0;
 
@@ -447,6 +452,12 @@ struct CompressorSettings {
         output=gain(p(fetOutput));
         blend=.01*p(fetMix);
         color=all?.95:.40;
+        // Symmetric half-sample delay, unity DC. Constrained least squares
+        // on 1000 equally spaced frequencies from DC to .33 Fs (.23 at
+        // double rates, where this already covers the audible band).
+        midpoint=rate>=88200
+            ? std::array<double,4>{.6079284479359074,-.1385636190914332,.0362569833141083,-.0056218121585824}
+            : std::array<double,4>{.6179308897634913,-.1598744284269489,.0557603517938561,-.0138168131303984};
         powerRate=coefficient(all?9.:.1);
         attackRate=coefficient(p(fetAttack)*.001)/(1+loop);
         releaseRate=coefficient(p(fetRelease)*(all?.05:.47));
@@ -490,6 +501,8 @@ struct Settings {
     std::array<bool,moduleCount> hasFilters{};
     int mode=0;
     int os=0;
+    bool fet2x=false;
+    int driveDelay=shaperDelay, clipDelay=shaperDelay;
     bool emphasize=false;
     Biquad preShelf{}, postShelf{};
     DriveMatchSettings match;
@@ -575,6 +588,15 @@ struct Settings {
         if (changed({knee})) width=p(knee);
         if (changed({compMode,attack,release,fetInput,fetRatio,fetAttack,fetRelease,fetMix,fetOutput}))
             compressor.update(v,rate);
+        // Borrow delay from an idle stage first. Only shorten the two
+        // active FIRs when all three nonlinear stages are in use.
+        fet2x=os && on[Comp] && compressor.fet && compressor.blend>0;
+        driveDelay=clipDelay=shaperDelay;
+        if (fet2x) {
+            if (!clipping) clipDelay-=fetDelay;
+            else if (!on[Drive]) driveDelay-=fetDelay;
+            else driveDelay=clipDelay=sharedDelay;
+        }
         previous=v;
         previousRate=rate;
     }
@@ -614,15 +636,31 @@ struct NoiseGate {
     }
 };
 
-// All paths share a 20-sample group delay per shaper. Never renegotiate
-// latency while the host switches between playback and offline rendering.
+// Keep the original passband when sharing latency with FET. Trim only
+// the outer Blackman tails symmetrically and restore unity DC gain.
+template<size_t N,size_t M>
+void trimFir(const std::array<double,N>& full,std::array<double,M>& shared) {
+    double sum=0;
+    for (size_t i=0;i<M;++i) {
+        shared[i]=full[i+(N-M)/2];
+        sum+=shared[i];
+    }
+    for (auto& x:shared) x/=sum;
+}
 constexpr int maxTaps=161;
 struct Fir {
     std::array<double,41> x2{};
     std::array<double,81> x4{};
     std::array<double,161> x8{};
-    void prepare() { designFir<2>(x2); designFir<4>(x4); designFir<8>(x8); }
-    const double* coefficients(int os) const {
+    std::array<double,sharedDelay*2+1> short2{};
+    std::array<double,sharedDelay*4+1> short4{};
+    std::array<double,sharedDelay*8+1> short8{};
+    void prepare() {
+        designFir<2>(x2); designFir<4>(x4); designFir<8>(x8);
+        trimFir(x2,short2); trimFir(x4,short4); trimFir(x8,short8);
+    }
+    const double* coefficients(int os,int delay) const {
+        if (delay==sharedDelay) return os==1?short2.data():os==2?short4.data():short8.data();
         return os==1?x2.data():os==2?x4.data():x8.data();
     }
 };
@@ -648,7 +686,7 @@ struct MatchResampler {
 };
 
 // Oversample only the nonlinear residual. A purely linear signal comes back
-// unchanged, including its top octave, after a 20 sample delay at each stage.
+// unchanged, including its top octave, after the allocated group delay.
 struct Shaper {
     FilterState pre{},post{};
     std::array<double,21> history{};
@@ -658,18 +696,19 @@ struct Shaper {
     double process(double x,const Settings& s,const Fir& fir,bool final,Peaks& peaks,
                    MatchResampler* reference=nullptr,bool zeroLatency=false)
     {
+        const int delay=final?s.clipDelay:s.driveDelay;
         double delayed=x;
         if (!zeroLatency) {
             std::copy_backward(history.begin(),history.end()-1,history.end());
             history[0]=x;
-            delayed=history.back();
+            delayed=history[delay];
         }
         double correction=0;
         bool active=final?s.clipping:s.on[Drive];
         const bool emphasis=!final && s.emphasize;
         if (!emphasis) { pre={}; post={}; }
         const int factor=1<<s.os;
-        const int taps=20*factor+1;
+        const int taps=delay*factor+1;
         if (!active) {
             if (factor>1) {
                 // Equivalent to pushing factor zero residuals. Once no
@@ -690,7 +729,7 @@ struct Shaper {
             return delayed;
         }
         double limit=final?s.limit:1/s.drive;
-        const double* kernel=fir.coefficients(s.os);
+        const double* kernel=fir.coefficients(s.os,delay);
         if (factor>1) residual=taps;
         for (int phase=0;phase<factor;++phase) {
             double d=0, u=0;
@@ -811,8 +850,42 @@ struct DriveMatch {
     }
 };
 
+// 2x half-band interpolation and decimation of only tanh(x)-x. The even
+// phase is an original sample. The odd phase is a symmetric midpoint.
+// Both phases reach the same center eight samples later, including Mix.
+struct FetColor {
+    std::array<double,fetDelay> input{},odd{},dry{};
+    static double midpoint(const std::array<double,fetDelay>& a,const std::array<double,4>& w) {
+        return w[0]*(a[3]+a[4])+w[1]*(a[2]+a[5])+w[2]*(a[1]+a[6])+w[3]*(a[0]+a[7]);
+    }
+    static double residual(double x) {
+        // Nine-term continued fraction for tanh. Below 3 the absolute
+        // error is under 1e-9. Use the exact curve on larger transients.
+        if (std::abs(x)>3.) return std::tanh(x)-x;
+        const double q=x*x;
+        const double num=((44*q+12870)*q+810810)*q+11486475;
+        const double den=(((45*q+13860)*q+945945)*q+16216200)*q+34459425;
+        return -x*q*num/den;
+    }
+    double process(double x,double gainIn,double gainOut,const CompressorSettings& c,int pos) {
+        const double clean=dry[pos];
+        dry[pos]=x;
+        const double even=input.back();
+        std::copy_backward(input.begin(),input.end()-1,input.end());
+        input[0]=x*gainIn;
+        const double mid=midpoint(input,c.midpoint);
+        const double correction=midpoint(odd,c.midpoint);
+        std::copy_backward(odd.begin(),odd.end()-1,odd.end());
+        odd[0]=residual(mid);
+        const double wet=(even+.5*(residual(even)+correction))*gainOut;
+        return clean+c.blend*(wet-clean);
+    }
+};
+
 struct Compressor {
     double power=0, gr=0, memory=0;
+    FetColor color[2];
+    int pos=0;
     void process(Pair& x,int channels,const Settings& s,Peaks& peaks) {
         const auto& c=s.compressor;
         double peak=std::abs(x[0]);
@@ -844,6 +917,13 @@ struct Compressor {
         double g=gain(-reduction);
         if (c.fet) {
             if (c.blend==0) return;
+            if (s.fet2x) {
+                const double in=c.input*g*c.color, out=c.output/c.color;
+                for (int i=0;i<channels;++i)
+                    x[i]=color[i].process(x[i],in,out,c,pos);
+                pos=(pos+1)%fetDelay;
+                return;
+            }
             for (int i=0;i<channels;++i) {
                 double wet=x[i]*c.input*g;
                 wet=std::tanh(wet*c.color)/c.color*c.output;
@@ -892,7 +972,7 @@ struct Chain {
                     auto* ref=matchedOS?&match.resampled[c]:nullptr;
                     const double input=x[c];
                     x[c]=drive[c].process(input,s,fir,false,peaks,ref,zeroLatency);
-                    dry[c]=zeroLatency?input:drive[c].history.back();
+                    dry[c]=zeroLatency?input:drive[c].history[s.driveDelay];
                     wetBand[c]=ref?x[c]-(dry[c]-ref->result[0]):x[c];
                 }
                 if (s.on[Drive]) {
@@ -903,7 +983,7 @@ struct Chain {
                     }
                 }
             } else if (!s.on[m]) {
-                if (m==Comp) compressor={};
+                continue;
             } else if (m==Gate) {
                 gate.process(x,channels,s,peaks);
             } else if (m==Comp) {
@@ -956,6 +1036,13 @@ class Engine {
                 switched=true;
             } else {
                 double diff=target[i]-now[i];
+                // At exactly dry, return the FET delay to Drive and Clip.
+                // Treat only the boundary crossing as a topology change.
+                if (i==fetMix && current.s.os && current.s.on[Comp] && current.s.compressor.fet &&
+                    (now[i]==0 || (target[i]==0 && std::abs(diff)<1e-7))) {
+                    if (fade) { moving=true; continue; }
+                    switched=true;
+                }
                 if (std::abs(diff)<1e-7) now[i]=target[i];
                 else { now[i]+=smooth*diff; moving=true; }
             }
@@ -992,7 +1079,15 @@ class Engine {
         }
         if (wasFet!=current.s.compressor.fet || !current.s.on[Comp]) current.compressor={};
         if (!current.s.on[Gate]) current.gate={};
-        if (current.s.os!=previous) current.clearResamplers();
+        const bool repartition=switched && (old.s.driveDelay!=current.s.driveDelay ||
+                                           old.s.clipDelay!=current.s.clipDelay);
+        if (current.s.os!=previous || repartition) current.clearResamplers();
+        if (switched && (repartition || (current.s.fet2x &&
+                                         old.s.compressor.color!=current.s.compressor.color))) {
+            for (auto& ch:current.compressor.color) ch={};
+            // Keep the old chain audible while the new delay lines fill.
+            fade+=latency;
+        }
     }
 public:
     explicit Engine(bool zero=false):zeroLatency(zero) {}
@@ -1067,7 +1162,7 @@ public:
         if (fade) {
             Peaks ignore;
             auto prev=old.s.dry?dry:old.run(x,channels,fir,ignore,zeroLatency);
-            double blend=double(fade--)/duration;
+            double blend=std::min(1.,double(fade--)/duration);
             for (int c=0;c<channels;++c) y[c]+=blend*(prev[c]-y[c]);
         }
         for (int c=0;c<channels;++c) {
