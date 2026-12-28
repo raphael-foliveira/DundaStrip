@@ -10,7 +10,7 @@ Drag the high-pass filter, low-pass filter, gate, two EQs, Drive, and compressor
 
 ## Working with both EQs
 
-EQ A sits on the left and EQ B on the right. When only one EQ is enabled, it automatically fills the panel. Re-enabling the other EQ in the signal chain restores the split view. Each EQ keeps its own processing model, selected band and Console view.
+EQ A sits on the left and EQ B on the right. When only one EQ is enabled, it automatically fills the panel. Re-enabling the other EQ in the signal chain restores the split view. Each EQ keeps its own processing model and selected band.
 
 Click **Focus** on either side to give that EQ the whole panel. Switch between **A** and **B** while focused, then click **× Focus** beside those tabs to return to both EQs. These view changes leave both EQs processing in their original positions. Drag the grip under the EQs to adjust the panel height.
 
@@ -28,7 +28,7 @@ Drive stays at the same setting when you change modes. All five modes cover 0 to
 
 ## Drive emphasis
 
-The two fields at the bottom of Drive set the high shelf frequency (100 Hz to 16 kHz) and gain (±24 dB). Both accept dragging, mouse wheel, Shift for fine adjustments, double-click to type and Ctrl-click to reset. **Emph** toggles both shelves together and retains your values. New instances start at 0 dB and 3.50 kHz.
+The two small knobs beside **Emph** set the high shelf frequency (100 Hz to 16 kHz) and gain (±24 dB). Both accept dragging, mouse wheel, Shift for fine adjustments, double-click to type and Ctrl-click to reset. **Emph** toggles both shelves together and retains your values. New instances start at 0 dB and 3.50 kHz.
 
 Positive emphasis pushes bright sounds into saturation earlier. All frequencies share the same shaper, so a strong cymbal hit can also reduce the bass underneath it. For extreme settings, start with Drive low and bring it up while listening to the full mix.
 
@@ -46,7 +46,7 @@ Use EQ A and EQ B for broader tone shaping. For example, cut a boxy resonance be
 
 ## Console EQ
 
-Select **Console** on either EQ. Click the **E** or **G** button beside **Curve** to switch models. Each EQ has its own switch. Frequency, Q, Bell selections and gain knob positions stay put. Edits you make in G also apply when you switch back to E. Graphic keeps a separate set of controls.
+Select **Console** on either EQ to edit its four bands directly on the curve. Click the **E** or **G** button to the left of **Graphic** to switch models. Each EQ has its own switch. Frequency, Q, Bell selections and gain knob positions stay put. Edits you make in G also apply when you switch back to E. Graphic keeps a separate set of controls.
 
 **E Black** is the original Console EQ. **G Pink** has a black low band and a pink high band. Its shelves dip slightly before a boost and rise before a cut. Switch either outer band to Bell to work on the bass or treble without using a mid band.
 
@@ -61,7 +61,7 @@ The gain scales differ. For example, a low-band knob halfway from zero to full b
 
 ![Two independent four-band Console EQs on either side of Drive](Console.png)
 
-Click **Curve** on either panel to inspect and edit its four bands. The solid line shows the selected EQ. The dashed line shows the other active EQ, and the dotted line shows the separate filters. Hover over the graph to measure the selected EQ at a frequency. Click **Knobs** to return. Each EQ remembers its view when you switch to Graphic and back to Console. Switching views leaves the audio unchanged.
+The solid line shows the selected EQ. The dashed line shows the other active EQ, and the dotted line shows the separate filters. Hover over the graph to measure the selected EQ at a frequency.
 
 ![Inspecting a Console EQ response with the other EQ shown as a dashed curve](Response.png)
 
@@ -72,7 +72,7 @@ Drag a colored point horizontally for frequency and vertically for gain. The hig
 - Ctrl-scroll a point for gain. Hold Shift for precision. Hold Alt at any time during a drag to lock the next direction of movement. Release Alt to move freely again. Double-click a point to type frequency, then press Tab for gain and, where available, Q.
 - Right-click or Alt-click a point, knob, or band label to reset that band’s gain to 0 dB. Its frequency, Q and Bell setting stay in place, and the point stays available for dragging. Use the EQ power button to bypass the whole stage.
 
-**Graphic** and **Console** select the processing model. Each stage stores both sets of controls and uses only the selected one. Graphic restores the editable six-band EQ. Visible curves share the strip's input or output spectrum. Analysis pauses when only knobs are visible.
+**Graphic** and **Console** select the processing model. Each stage stores both sets of controls and uses only the selected one. Graphic restores the editable six-band EQ. Both EQs share the **Analyzer** setting. Select **In** or **Out** to see the spectrum behind the curves, or **Off** to pause analysis.
 
 All four bands start at 0 dB. Turn a mid-band Q knob left for a narrower bell (up to Q 3) or right for a broader one (down to Q 0.5). Drag a knob or its value, hold Shift for fine changes, Ctrl-click to reset, or double-click to type. Tab advances through the numeric controls.
 
@@ -141,7 +141,7 @@ Gate starts bypassed, just after the two filters. Drag its tile anywhere between
 - **Thresh** sets the opening level from −90 to 0 dBFS. The closing threshold sits 3 dB lower to prevent chatter.
 - **Hold** keeps the gate open for 0 to 500 ms after the detector falls below the closing threshold. Each return above that threshold restarts the timer. Try 0 ms for a tight cutoff or increase it to let a snare ring before release. Ctrl-click resets Hold to 25 ms.
 - **Attack** sets the time to open 99% and **Release** sets the time to attenuate 60 dB after the hold. The defaults are 1 ms and 120 ms. The gate adds no latency.
-- The two **SC** fields filter only the internal detector at 12 dB/octave. Drag **HP** up to reject rumble or **LP** down to reject cymbal bleed. Double-click to type a frequency in Hz. Ctrl-click each field to switch it off. The endpoints of 20 Hz and 22 kHz represent Off.
+- The two **Sidechain** knobs filter only the internal detector at 12 dB/octave. Drag **HP** up to reject rumble or **LP** down to reject cymbal bleed. Double-click to type a frequency in Hz. Ctrl-click either knob to switch that filter off. The endpoints of 20 Hz and 22 kHz represent Off.
 
 ## Compressor
 
@@ -165,6 +165,8 @@ Turn on the compressor with its power button, then choose **Clean** or **FET**. 
 - Mono and stereo, 32-bit and 64-bit sample buffers are supported. The host saves routing and effect parameters. The editor is resizable in hosts supporting VST3 resizing.
 
 ## Updating
+
+Version 0.15.0 opens Console EQ directly on the curve. The separate knob view and view switch are gone. Select a band to use its colored controls above the graph. Drive emphasis and Gate sidechain now use compact knobs with permanent readouts. The IN and OUT VU scales read 0, 1, 2, 3 at the red end. Meter calibration, audio processing, saved settings and automation are unchanged from v0.14.1.
 
 Version 0.14.1 renames Line to **Tanh** and Tube to **Biased Tanh**. The curves, mode order, saved settings and automation values are unchanged.
 

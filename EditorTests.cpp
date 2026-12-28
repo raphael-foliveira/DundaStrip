@@ -286,8 +286,8 @@ int wmain(int argc,wchar_t** argv)
             }
             image.UnlockBits(&data);
         };
-        if(inspectGraph) hashArea({70,220,958,336});
-        if(inspectGR) hashArea({714,616,196,57});
+        if(inspectGraph) hashArea({70,220,958,324});
+        if(inspectGR) hashArea({714,604,196,57});
         if(inspectMeters) {
             hashArea({202,5,317,63});
             hashArea({1073,80,120,697});
@@ -375,7 +375,6 @@ int wmain(int argc,wchar_t** argv)
             patch[base]=1;
             patch[freq]=.5;
             recall(patch);
-            if (console) click(850,175);
             const int x=std::lround(70+958*std::log10(plain(freq,.5)/20)/3);
             auto alt=[&](bool held) {
                 BYTE keys[256]{};
@@ -385,9 +384,9 @@ int wmain(int argc,wchar_t** argv)
                 SendMessageW(child,held?WM_SYSKEYDOWN:WM_SYSKEYUP,VK_MENU,0);
             };
             auto move=[&](int dx,int dy,WPARAM flags=0) {
-                SendMessageW(child,WM_MOUSEMOVE,MK_LBUTTON|flags,MAKELPARAM(x+dx,388+dy));
+                SendMessageW(child,WM_MOUSEMOVE,MK_LBUTTON|flags,MAKELPARAM(x+dx,382+dy));
             };
-            beginDrag(x,388);
+            beginDrag(x,382);
             move(45,-3);
             const double f=val(freq),g=val(gainId),w=val(widthId);
             require(f>.5 && g>.5,"free movement before Alt");
@@ -406,15 +405,14 @@ int wmain(int argc,wchar_t** argv)
             require(val(gainId)==locked,"horizontal lock ignores vertical movement");
             alt(false);
             move(86,10);
-            require(val(freq)>shifted && std::abs(plain(gainId,val(gainId))-plain(gainId,locked)-2./7)<1.e-6,
+            require(val(freq)>shifted && std::abs(plain(gainId,val(gainId))-plain(gainId,locked)-2.*48/324)<1.e-6,
                     "releasing Alt never replays discarded movement");
             const double endGain=val(gainId);
             alt(true);
             move(87,10);
-            SendMessageW(child,WM_LBUTTONUP,0,MAKELPARAM(x+87,398));
+            SendMessageW(child,WM_LBUTTONUP,0,MAKELPARAM(x+87,392));
             alt(false);
             require(val(base)==1 && val(gainId)==endGain,"late Alt cannot trigger Alt-click");
-            if (console) click(850,175);
         }
         recall(defaults);
         auto p=defaults;
@@ -461,7 +459,7 @@ int wmain(int argc,wchar_t** argv)
 
         p[eqModeB]=p[consoleModelB]=1;
         recall(p);
-        point(611,286);
+        point(606,219);
         key('v');
         for(int j=0;j<parameterCount;++j)require(val(j)==p[j],"Console rejects pass filters");
         p[src+kind]=0;
@@ -470,15 +468,15 @@ int wmain(int argc,wchar_t** argv)
         p[src+q]=specs[src+q].norm(2.25);
         recall(p);
         int bm=consoleBand(1,1),am=consoleBand(0,1);
-        drag(94,219,737,219);
+        drag(94,219,606,219);
         require(std::abs(plain(bm+consoleHz,val(bm+consoleHz))-900)<1.e-7 &&
                 std::abs(plain(bm+consoleShape,val(bm+consoleShape))-2.25)<1.e-7 &&
                 std::abs(ctl->normalizedParamToPlain(bm+consoleGain,val(bm+consoleGain))-12)<1.e-7,
                 "Graphic to G in panel units");
-        click(737,286);
+        click(606,219);
         SendMessageW(child,WM_COPY,0,0);
         click(480,175);
-        click(217,219);
+        click(86,219);
         SendMessageW(child,WM_PASTE,0,0);
         render();
         require(val(eqModeA) && !val(consoleModelA) && val(consoleModelB) &&
@@ -505,7 +503,7 @@ int wmain(int argc,wchar_t** argv)
         p[hf+consoleHz]=.63;
         recall(p);
         click(690,175);
-        click(925,320);
+        click(365,175);
         ctrlKey('C');
         click(50,175);
         click(283,175);
@@ -515,15 +513,15 @@ int wmain(int argc,wchar_t** argv)
                 std::abs(plain(src+db,val(src+db))-18)<.001 &&
                 std::abs(plain(src+q,val(src+q))-smoothQ)<1.e-7,"focused G shelf to Graphic via Ctrl keys");
         click(1000,175);
-        click(155,225);
+        click(209,175);
         key('v');
         require(val(consoleBand(0,0)+consoleGain)==.5,"wrong shelf stays untouched");
-        click(925,225);
+        click(365,175);
         key('v');
         require(val(consoleBand(0,3)+consoleGain)==1 && val(hf+consoleGain)==.95,
                 "E gain limit without changing G source");
         click(143,175);
-        click(91,218); click(611,218);
+        click(49,219); click(569,219);
         recall(defaults);
         click(44,219); click(564,219);
     }
@@ -534,13 +532,17 @@ int wmain(int argc,wchar_t** argv)
     click(1000,175);
     require(val(eqModeA)==1 && val(eqModeB)==0,"independent analogue modes");
     int lf=consoleBand(0,0),lm=consoleBand(0,1);
-    drag(155,321,155,290);
-    drag(98,475,98,502);
-    drag(411,321,411,341);
-    drag(468,475,468,502);
-    click(212,475);
-    drag(667,321,667,307);
-    drag(923,321,923,296);
+    click(209,175);
+    drag(428,175,428,144);
+    drag(533,175,533,202);
+    click(693,175);
+    click(261,175);
+    drag(428,175,428,195);
+    drag(662,175,662,202);
+    click(313,175);
+    drag(428,175,428,161);
+    click(365,175);
+    drag(428,175,428,150);
     require(val(lf+consoleGain)>.5 && val(lf+consoleHz)<.5 && val(lf+consoleShape)==1 &&
             plain(lm+consoleShape,val(lm+consoleShape))>1.5,"console gestures");
     render(argc>8?argv[8]:nullptr);
@@ -552,14 +554,19 @@ int wmain(int argc,wchar_t** argv)
     click(143,175);
     click(1000,175);
     require(val(eqModeA) && val(eqModeB),"enable both analogue panels");
-    drag(611,287,611,305);
-    drag(737,287,737,265);
-    drag(863,287,863,319);
-    drag(989,287,989,276);
-    drag(989,399,989,430);
-    drag(863,510,863,489);
-    drag(217,399,217,426);
-    click(989,512);
+    click(569,219);
+    drag(723,219,723,237);
+    click(606,219);
+    drag(723,219,723,197);
+    click(643,219);
+    drag(723,219,723,251);
+    drag(957,219,957,198);
+    click(680,219);
+    drag(723,219,723,208);
+    drag(828,219,828,250);
+    click(987,219);
+    click(86,219);
+    drag(308,219,308,246);
     require(val(consoleBand(1,0)+consoleGain)<.5 && val(lf+consoleGain)==oldGain &&
             val(consoleBand(1,3)+consoleShape)==1 && val(consoleBand(1,2)+consoleShape)>.5 &&
             val(lm+consoleHz)<.5 && val(consoleBand(1,1)+consoleHz)==.5,"independent dual editing");
@@ -567,20 +574,23 @@ int wmain(int argc,wchar_t** argv)
     Values original{};
     for (int i=0;i<parameterCount;++i) original[i]=val(i);
     const int bass=consoleBand(1,0),mid=consoleBand(1,1),high=consoleBand(1,3);
-    click(774,175);
+    click(844,175);
     require(val(consoleModelB) && !val(consoleModelA),"independent G switch");
     for (int i=0;i<parameterCount;++i) if(i!=consoleModelB)
         require(val(i)==original[i],"switch retains every dial and Bell button");
     require(ctl->normalizedParamToPlain(bass+consoleGain,1.)==18 &&
             ctl->normalizedParamToPlain(mid+consoleGain,1.)==22 &&
             ctl->normalizedParamToPlain(high+consoleGain,1.)==20,"host G scales");
-    click(611,512);
-    click(989,512);
+    click(569,219);
+    click(987,219);
+    click(680,219);
+    click(987,219);
     require(val(bass+consoleShape)==1 && val(high+consoleShape)==0,"independent G bell latches");
-    drag(611,287,611,248);
-    drag(989,287,989,270);
+    click(569,219);
+    drag(723,219,723,180);
+    click(680,219);
+    drag(723,219,723,202);
     render(argc>25?argv[25]:nullptr);
-    click(842,175);
     click(566,219);
     click(988,219);
     require(val(bass+consoleShape)==0,"G low Bell in split curve");
@@ -594,16 +604,14 @@ int wmain(int argc,wchar_t** argv)
     drag(725,219,725,219,MK_CONTROL);
     click(690,175);
     const int nodeX=int(std::lround(70+958*std::log10(1000./20)/3));
-    drag(nodeX,388,nodeX,367);
-    require(std::abs((val(mid+consoleGain)-.5)*44-3)<1.e-6,"G mid follows gain grid");
+    drag(nodeX,382,nodeX,355);
+    require(std::abs((val(mid+consoleGain)-.5)*44-4)<1.e-6,"G mid follows gain grid");
     click(365,175);
     click(693,175);
     require(val(high+consoleShape)==1,"G high Bell in focused curve");
     render(argc>27?argv[27]:nullptr);
-    click(851,175);
-    render(argc>28?argv[28]:nullptr);
     const double gLow=val(bass+consoleGain);
-    click(780,175);
+    click(840,175);
     require(!val(consoleModelB) && val(bass+consoleGain)==gLow && val(bass+consoleShape)==1 &&
             val(high+consoleShape)==1 && ctl->normalizedParamToPlain(mid+consoleGain,1.)==15,
             "one button returns to E with G edits");
@@ -620,27 +628,22 @@ int wmain(int argc,wchar_t** argv)
         click(console,175);
         require(val(eqModeA+stage) && render(nullptr,true)==panel,"restore Console view after Graphic");
     };
-    click(812,175);
-    checkConsoleRecall(1,905,1000); // A on Knobs, B on Curve
+    checkConsoleRecall(1,905,1000);
     checkConsoleRecall(0,395,480);
-    render(argc>15?argv[15]:nullptr);
-    click(290,175);
-    checkConsoleRecall(0,395,480); // both on Curve
     render(argc>16?argv[16]:nullptr);
-    click(290,175);
     click(690,175);
     checkConsoleRecall(1,905,1000); // focused B
     auto inspected=render(nullptr,true);
-    SendMessageW(child,WM_MOUSEMOVE,0,MAKELPARAM(515,388));
+    SendMessageW(child,WM_MOUSEMOVE,0,MAKELPARAM(515,382));
     require(render(argc>14?argv[14]:nullptr,true)!=inspected,"analogue response probe");
-    click(600,388);
+    click(600,382);
     SendMessageW(child,WM_KEYDOWN,VK_DELETE,0);
     click(50,175);
     require(render(nullptr,true)!=inspected,"inspect EQ A from EQ B");
     click(90,175);
     require(render(nullptr,true)==inspected,"inspect EQ B again");
     for (int p=0;p<parameterCount;++p) require(val(p)==before[p],"viewing graph changed audio parameters");
-    auto handle=[&](int base,int height=336) {
+    auto handle=[&](int base,int height=324) {
         double f=plain(base+consoleHz,val(base+consoleHz));
         double gain=plain(base+consoleGain,val(base+consoleGain));
         return POINT{std::lround(70+958*std::log10(f/20.)/3),std::lround(220+height*(.5-gain/48.))};
@@ -656,7 +659,7 @@ int wmain(int argc,wchar_t** argv)
     render();
     for (int p=0;p<parameterCount;++p)
         require(val(p)==(p==highB+consoleGain?.5:before[p]),"right-click resets only high gain");
-    drag(highPos.x,388,highPos.x,367);
+    drag(highPos.x,382,highPos.x,361);
     require(val(highB+consoleGain)>.5,"flat point still editable");
     auto qPos=handle(consoleBand(1,2));
     altClick(qPos.x,qPos.y);
@@ -668,7 +671,7 @@ int wmain(int argc,wchar_t** argv)
     const int midB=consoleBand(1,1);
     auto start=handle(midB);
     click(start.x,start.y);
-    SendMessageW(child,WM_MOUSEMOVE,0,MAKELPARAM(516,388));
+    SendMessageW(child,WM_MOUSEMOVE,0,MAKELPARAM(516,382));
     render(argc>12?argv[12]:nullptr);
     beginDrag(start.x,start.y);
     auto motion=[&](int dx,int dy,WPARAM flags) {
@@ -676,7 +679,7 @@ int wmain(int argc,wchar_t** argv)
     };
     motion(-60,-14,0);
     double levelB=val(midB+consoleGain);
-    require(std::abs((levelB-before[midB+consoleGain])*30-2)<1.e-6 &&
+    require(std::abs((levelB-before[midB+consoleGain])*30-14.*48/324)<1.e-6 &&
             handle(midB).x==start.x-60,"handle follows graph grid across calibrated taper");
     motion(-60,-40,MK_CONTROL);
     double widthB=val(midB+consoleShape);
@@ -684,7 +687,7 @@ int wmain(int argc,wchar_t** argv)
     render(argc>13?argv[13]:nullptr);
     motion(-60,-33,0);
     SendMessageW(child,WM_LBUTTONUP,0,MAKELPARAM(start.x-60,start.y-33));
-    require(std::abs((levelB-val(midB+consoleGain))*30-1)<1.e-6 &&
+    require(std::abs((levelB-val(midB+consoleGain))*30-7.*48/324)<1.e-6 &&
             val(midB+consoleShape)==widthB,"release Ctrl resumes gain without jump");
     render();
     auto moved=handle(midB);
@@ -715,12 +718,12 @@ int wmain(int argc,wchar_t** argv)
     require(ctl->setComponentState(state(9,before))==kResultOk,"restore before dual gestures");
     SendMessageW(child,WM_TIMER,1,0);
     render();
-    click(851,175);
     click(143,175);
-    click(989,512);
-    require(val(highB+consoleShape)==0,"Bell state shared with knob panel");
-    click(989,512);
-    altClick(989,399);
+    click(680,219);
+    click(987,219);
+    require(val(highB+consoleShape)==0,"Bell state shared between focused and split curves");
+    click(987,219);
+    altClick(828,219);
     require(val(highB+consoleGain)==.5 && val(highB+consoleShape)==1 &&
             val(highB+consoleHz)==before[highB+consoleHz],"Alt-click on frequency resets gain only");
     click(570,175);
@@ -730,7 +733,8 @@ int wmain(int argc,wchar_t** argv)
     click(905,175);
     require(val(eqModeA) && !val(eqModeB),"open EQ B graph from dual view");
     click(175,175);
-    SendMessageW(child,WM_RBUTTONDOWN,0,MAKELPARAM(212,475));
+    click(209,175);
+    SendMessageW(child,WM_RBUTTONDOWN,0,MAKELPARAM(693,175));
     render();
     require(val(lf+consoleGain)==.5 && val(lf+consoleHz)==before[lf+consoleHz] &&
             val(lf+consoleShape)==1,"right-click on Bell clears only gain");
@@ -779,12 +783,12 @@ int wmain(int argc,wchar_t** argv)
             probe[base+kind]=specs[base+kind].norm(shape);
             probe[base+db]=.75;
             graph();
-            drag(549,388,570,346);
+            drag(549,382,570,340);
             require(val(base+hz)>.5 && val(base+db)==.75 &&
-                    std::abs(plain(base+q,val(base+q))-std::pow(10.,.3))<1.e-6,"pass drag cutoff and Q");
-            drag(570,346,570,388,MK_CONTROL);
+                    std::abs(plain(base+q,val(base+q))-std::pow(10.,42.*48/324/20))<1.e-6,"pass drag cutoff and Q");
+            drag(570,340,570,382,MK_CONTROL);
             require(std::abs(plain(base+q,val(base+q))-1)<1.e-6 && val(base+db)==.75,"Ctrl drag retains Q gesture");
-            SendMessageW(child,WM_LBUTTONDBLCLK,0,MAKELPARAM(570,388));
+            SendMessageW(child,WM_LBUTTONDBLCLK,0,MAKELPARAM(570,382));
             SendMessageW(child,WM_KEYDOWN,VK_TAB,0);
             SendMessageW(child,WM_CHAR,'3',0);
             SendMessageW(child,WM_KEYDOWN,VK_RETURN,0);
@@ -793,8 +797,8 @@ int wmain(int argc,wchar_t** argv)
             wheel(720,175,-1);
             require(val(slopeId(base))==0,"6 dB slope");
             double savedQ=val(base+q);
-            drag(570,409,600,330);
-            wheel(600,409,1);
+            drag(570,402,600,330);
+            wheel(600,402,1);
             drag(814,175,814,140);
             require(val(base+q)==savedQ && val(base+hz)>.54 && val(base+db)==.75,"6 dB frequency only");
             render(argc>6 && side==1 && shape==LowPass?argv[6]:nullptr);
@@ -810,6 +814,18 @@ int wmain(int argc,wchar_t** argv)
         graph();
     }
     click(62,175);
+    auto typeValue=[&](int x,int y,const wchar_t* text) {
+        SendMessageW(child,WM_LBUTTONDBLCLK,0,MAKELPARAM(x,y));
+        for (auto c:std::wstring(text)) SendMessageW(child,WM_CHAR,c,0);
+        SendMessageW(child,WM_KEYDOWN,VK_RETURN,0);
+        render();
+    };
+    typeValue(486,766,L"12.5k");
+    require(std::abs(plain(emphasisHz,val(emphasisHz))-12500)<.01,"type into emphasis readout");
+    wheel(486,748,-1);
+    require(plain(emphasisHz,val(emphasisHz))<12500,"emphasis frequency wheel");
+    drag(486,748,486,748,MK_CONTROL);
+    require(val(emphasisHz)==defaults[emphasisHz],"emphasis frequency reset");
     drag(545,756,545,716);
     require(std::abs(plain(emphasisGain,val(emphasisGain))-12)<1.e-8,"emphasis gain gesture");
     click(435,756);
@@ -821,38 +837,38 @@ int wmain(int argc,wchar_t** argv)
     view->setFrame(&frame);
     click(192,629);
     require(val(gateOn)==1,"shifted controls");
-    click(540,388);
+    click(540,382);
     require(val(band(0,0))==1 && val(band(0,0,db))==.5,"expanded graph mapping");
-    SendMessageW(child,WM_RBUTTONDOWN,0,MAKELPARAM(540,388));
+    SendMessageW(child,WM_RBUTTONDOWN,0,MAKELPARAM(540,382));
     render();
-    drag(540,587,540,675);
+    drag(540,575,540,663);
     require(viewHeight()==902,"resize graph by grip");
-    SendMessageW(child,WM_LBUTTONDBLCLK,0,MAKELPARAM(540,675));
+    SendMessageW(child,WM_LBUTTONDBLCLK,0,MAKELPARAM(540,663));
     render();
     require(viewHeight()==814,"reset grip");
     drag(314,696,314,716);
     require(val(gateHold)<defaults[gateHold],"hold dial on tall layout");
     drag(314,696,314,696,MK_CONTROL);
     require(val(gateHold)==defaults[gateHold],"hold reset");
-    drag(540,587,540,455);
+    drag(540,575,540,443);
     require(viewHeight()==682,"compact graph");
     click(1000,175);
     render(argc>9?argv[9]:nullptr);
     click(143,175);
     click(1000,175);
     render(argc>11?argv[11]:nullptr);
-    drag(737,404,737,385);
+    click(606,219);
+    drag(957,219,957,200);
     require(val(eqModeB) && val(consoleBand(1,1)+consoleShape)>.5 &&
             val(consoleBand(0,1)+consoleShape)==.5,"compact dual panel");
-    drag(737,404,737,404,MK_CONTROL);
-    click(289,175);
+    drag(957,219,957,219,MK_CONTROL);
+    click(49,219);
     click(175,175);
-    auto compactPos=handle(lf,204);
-    drag(compactPos.x,compactPos.y,compactPos.x+45,compactPos.y-17);
+    auto compactPos=handle(lf,192);
+    drag(compactPos.x,compactPos.y,compactPos.x+45,compactPos.y-16);
     require(val(lf+consoleHz)>.5 && std::abs(plain(lf+consoleGain,val(lf+consoleGain))-4)<1.e-6,"compact handle mapping");
     drag(428,175,428,175,MK_CONTROL);
     drag(533,175,533,175,MK_CONTROL);
-    click(851,175);
     require(val(eqModeA) && val(eqModeB),"compact A graph leaves model unchanged");
     click(143,175);
     click(395,175);
@@ -870,8 +886,15 @@ int wmain(int argc,wchar_t** argv)
     drag(314,564,314,538);
     require(val(gateHold)>defaults[gateHold],"adjust gate hold");
     drag(369,564,369,543);
-    drag(241,624,241,583);
-    drag(321,624,321,649);
+    typeValue(277,616,L"120");
+    typeValue(357,634,L"8k");
+    require(std::abs(plain(gateHP,val(gateHP))-120)<.01 &&
+            std::abs(plain(gateLP,val(gateLP))-8000)<.01,"sidechain knob and readout entry");
+    drag(277,634,277,634,MK_CONTROL);
+    drag(357,616,357,616,MK_CONTROL);
+    require(val(gateHP)==0 && val(gateLP)==1,"reset both sidechain filters to Off");
+    drag(277,616,277,575);
+    drag(357,616,357,641);
     require(val(gateThreshold)>defaults[gateThreshold] && val(gateAttack)<defaults[gateAttack] &&
             val(gateRelease)>defaults[gateRelease] && val(gateHP)>0 && val(gateLP)<1,"gate controls");
     click(1037,35);
@@ -900,7 +923,7 @@ int wmain(int argc,wchar_t** argv)
     click(62,175);
     click(283,175); click(439,175);
     require(val(band(0,2))==1 && !val(band(1,2)),"A enabled independently");
-    drag(542,322,604,268);
+    drag(542,316,604,268);
     require(ctl->getParamNormalized(band(0,2,db))>.7,"drag node");
     drag(604,268,604,236,MK_CONTROL);
     require(ctl->getParamNormalized(band(0,2,q))>defaults[band(0,2,q)],"ctrl Q");
@@ -918,13 +941,13 @@ int wmain(int argc,wchar_t** argv)
     click(90,175);
     const double originalA=val(band(0,2,db));
     click(283,175); click(439,175);
-    drag(542,322,483,347);
+    drag(542,316,483,347);
     require(val(band(1,2,db))<.4 && val(band(0,2,db))==originalA,"independent B edit");
     click(55,175);
-    click(428,497); click(605,497); click(37,526);
+    click(428,497); click(605,497); click(37,514);
     drag(545,624,545,597);
     drag(486,624,486,632);
-    require(val(emphasisGain)>.5 && val(emphasisHz)<defaults[emphasisHz],"compact emphasis fields");
+    require(val(emphasisGain)>.5 && val(emphasisHz)<defaults[emphasisHz],"compact emphasis knobs");
     drag(884,594,884,576);
     require(val(compMakeup)>defaults[compMakeup],"makeup knob");
     const double cleanMakeup=val(compMakeup), cleanRatio=val(ratio);
@@ -932,7 +955,7 @@ int wmain(int argc,wchar_t** argv)
     drag(726,594,726,584);
     require(val(attack)>cleanAttack,"Clean retains conventional timing travel");
     drag(726,594,726,604);
-    click(676,526);
+    click(676,517);
     require(val(compMode)==1 && val(compOn)==1,"switch to FET");
     for (int id:{fetAttack,fetRelease}) {
         const int x=id==fetAttack?726:781;
@@ -994,15 +1017,15 @@ int wmain(int argc,wchar_t** argv)
     require(val(fetInput)>.5 && val(fetAttack)<defaults[fetAttack] && val(fetRelease)<defaults[fetRelease] &&
             val(fetMix)<1 && val(fetOutput)<.5,"FET dials");
     double fetDrive=val(fetInput);
-    click(622,526);
+    click(622,517);
     require(val(compMode)==0 && val(compMakeup)==cleanMakeup && val(ratio)==cleanRatio &&
             val(fetInput)==fetDrive && val(fetRatio)==1,"compressors retain independent values");
     require(ctl->getParamNormalized(hpOn)==1 && ctl->getParamNormalized(driveOn)==1 &&
             ctl->getParamNormalized(compOn)==1,"toggles");
     click(211,175); click(439,175);
     click(355,175); click(439,175);
-    drag(244,322,257,342);
-    drag(836,322,810,293);
+    drag(244,316,257,342);
+    drag(836,316,810,293);
     click(355,361);
     SendMessageW(child,WM_LBUTTONDBLCLK,0,MAKELPARAM(355,361));
     require(ctl->getParamNormalized(band(0,1))==1,"double-click");
@@ -1034,7 +1057,7 @@ int wmain(int argc,wchar_t** argv)
     require(ctl->setComponentState(saved)==kResultOk,"round trip");
     for (int i=0;i<parameterCount;++i) require(patch[i]==val(i),"state mismatch");
     render();
-    click(622,526);
+    click(622,517);
     patch[compMode]=0;
     require(component->setState(state(15,patch,0))==kResultOk,"restore Clean");
     ProcessSetup setup{kRealtime,kSample32,512,48000};
@@ -1070,16 +1093,18 @@ int wmain(int argc,wchar_t** argv)
     click(932,44); run(24); // input
     click(977,44); run(40); // output
     render(argc>4?argv[4]:nullptr);
-    SendMessageW(child,WM_LBUTTONDBLCLK,0,MAKELPARAM(540,455));
+    SendMessageW(child,WM_LBUTTONDBLCLK,0,MAKELPARAM(540,443));
     require(viewHeight()==814,"restore tall EQ");
     click(143,175);
     render(argc>3?argv[3]:nullptr);
-    click(812,175);
+    click(480,175);
+    click(160,219);
+    require(val(eqModeA) && val(eqModeB),"dual Console curves with the analyzer running");
     render(argc>18?argv[18]:nullptr);
-    click(812,175);
+    click(395,175);
     click(905,175);
     render(argc>17?argv[17]:nullptr);
-    click(676,658);
+    click(676,649);
     require(val(compMode)==1 && val(fetRatio)==1,"FET recall in tall layout");
     patch[compMode]=1;
     require(component->setState(state(15,patch,0))==kResultOk,"FET audio preview");

@@ -22,7 +22,8 @@ namespace {
 
 
 constexpr int width=1208, height=682;
-constexpr float defaultBottom=424;
+constexpr int moduleTop=462;
+constexpr float defaultBottom=moduleTop-50;
 constexpr int defaultExtra=132, maxExtra=320;
 constexpr wchar_t windowClass[]=L"DundaStripEditor_6CD9C06C";
 const ViewRect initialRect(0,0,width,height+defaultExtra);
@@ -117,7 +118,7 @@ struct Art {
     }
 };
 enum Action { Nothing, Toggle, LatencySwitch, Dial, Select, Slot, Tab, Pick, Graph, Node, Menu, Scope, Grip,
-              EqView, ConsolePick, ConsoleNode, ConsoleTitle, Probe, Focus };
+              ConsolePick, ConsoleNode, Probe, Focus };
 struct Hit {
     Action action=Nothing;
     int id=-1, option=0;
@@ -239,12 +240,11 @@ private:
     void tickMeters(HWND hwnd,double now)
     {
         lastPoll=now;
-        const int mode=hasPlot()?scope:scopeOff;
         // Keep collecting samples between FFTs. Meter-only requests must
         // not switch the analyzer off or discard its ring buffer.
-        const bool spectrumDue=mode!=lastMode || (mode && now-lastSpectrum>=.035);
-        if (spectrumDue) { lastMode=mode; lastSpectrum=now; }
-        auto m=controller->pollMeters(mode,spectrumDue);
+        const bool spectrumDue=scope!=lastMode || (scope && now-lastSpectrum>=.035);
+        if (spectrumDue) { lastMode=scope; lastSpectrum=now; }
+        auto m=controller->pollMeters(scope,spectrumDue);
         // A long host block can span several UI ticks. Don't treat a missing
         // audio message as silence and bounce the GR needle back to zero.
         const bool waiting=m.input.vu<0 && now-inMeter.lastAudio<.09;
@@ -269,9 +269,9 @@ private:
         bool passing=(waiting?gateOpen:m.openness>.01) && v[gateOn]>=.5 && v[bypass]<.5;
         redraw|=passing!=gateOpen;
         gateOpen=passing;
-        if (mode && spectrumDue) {
+        if (scope && spectrumDue) {
             Spectrum bins{};
-            bool fresh=controller->readSpectrum(mode,bins);
+            bool fresh=controller->readSpectrum(scope,bins);
             for (int i=0;i<spectrumSize;++i) {
                 float dbfs=fresh?std::clamp(bins[i],-96.f,0.f):-96.f;
                 float next=dbfs>trace[i]?trace[i]+.73f*(dbfs-trace[i]):std::max(dbfs,trace[i]-2.3f);
@@ -400,11 +400,9 @@ private:
                         } else if (w==VK_TAB && isConsoleParam(id)) {
                             int index=consoleIndex(id);
                             int base=consoleBand(index/4,index%4);
-                            int firstField=inspect[index/4]?consoleHz:consoleGain;
-                            int nextField=inspect[index/4]?consoleGain:consoleHz;
-                            if (id==base+firstField) startType(base+nextField);
-                            else if (id==base+nextField && !outerBand(index%4)) startType(base+consoleShape);
-                            else startType(consoleBand(index/4,(index+1)%4)+firstField);
+                            if (id==base+consoleHz) startType(base+consoleGain);
+                            else if (id==base+consoleGain && !outerBand(index%4)) startType(base+consoleShape);
+                            else startType(consoleBand(index/4,(index+1)%4)+consoleHz);
                             consoleSelection[index/4]=consoleIndex(typing)%4;
                         }
                     } else if (w==VK_BACK && !typed.empty()) { typed.pop_back(); invalidate(); }
@@ -414,7 +412,7 @@ private:
                     !(GetKeyState(VK_MENU)&0x8000) && (w=='C' || w=='V') &&
                     ((l&(1L<<30)) || bandKey(char16(w)))) return 0;
                 if (w==VK_DELETE && !analogue(side)) { edit(band(side,selection[side]),0); return 0; }
-                if (w==VK_DELETE && inspect[side] && nodeFocus) {
+                if (w==VK_DELETE && analogue(side) && nodeFocus) {
                     zeroGain(consoleBand(side,consoleSelection[side]));
                     nodeFocus=false;
                     return 0;
@@ -450,14 +448,13 @@ private:
         return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
     }
     float sx() const { return float(rect.getWidth())/width; }
+    float moduleOffset() const { return extraHeight+moduleTop-474; }
     float sy() const { return float(rect.getHeight())/(height+extraHeight); }
     bool analogue(int stage) const { return v[eqModeA+stage]>=.5; }
     bool pink(int stage) const { return v[consoleModelA+stage]>=.5; }
     const Spec& scaleFor(int id) const {
         return controlSpec(id,isConsoleGain(id) && pink(consoleIndex(id)/4));
     }
-    bool showKnobs(int stage) const { return analogue(stage) && !inspect[stage]; }
-    bool hasPlot() const { return !showKnobs(side) || (!focused && !showKnobs(1-side)); }
     static float panelX(int stage) { return 32+520*stage; }
     struct Plot { float left,right,top; };
     Plot plot(int stage) const {
@@ -509,7 +506,7 @@ private:
         const bool powerChanged=v[aOn]!=next[aOn] || v[bOn]!=next[bOn];
         if (v[eqModeA]!=next[eqModeA] || v[eqModeB]!=next[eqModeB]) {
             hover={};
-            bandSelected=false;
+            nodeFocus=bandSelected=false;
         }
         v=next; rate=sr;
         if (powerChanged) followPower();
@@ -574,7 +571,7 @@ private:
         else invalidate();
     }
     static bool isBandLabel(Action action) {
-        return action==Pick || action==ConsolePick || action==ConsoleTitle;
+        return action==Pick || action==ConsolePick;
     }
     // A band can be addressed by its label, node, or any of its controls.
     int bandIndex(const Hit& h) const {
@@ -582,7 +579,7 @@ private:
         const bool control=h.action==Dial || h.action==Toggle;
         if (analogue(h.stage)) {
             if (h.action==ConsoleNode || h.action==ConsolePick) return h.id;
-            if (h.action==ConsoleTitle || (control && isConsoleParam(h.id))) return consoleIndex(h.id)%4;
+            if (control && isConsoleParam(h.id)) return consoleIndex(h.id)%4;
             return -1;
         }
         if (h.action==Pick || h.action==Node) return h.id;
@@ -693,7 +690,7 @@ private:
         commit();
         auto h=hit(x,y);
         hover={};
-        bandSelected=h.action==Tab || h.action==Focus || h.action==EqView;
+        bandSelected=h.action==Tab || h.action==Focus;
         if (h.stage>=0) side=h.stage;
         selectBand(h);
         int& selected=selection[side];
@@ -780,14 +777,7 @@ private:
                 hint.clear();
                 invalidate();
                 break;
-            case EqView:
-                side=id;
-                inspect[side]=!inspect[side];
-                probeX=-1;
-                hint.clear();
-                invalidate();
-                break;
-            case ConsoleTitle: case ConsolePick: case Pick:
+            case ConsolePick: case Pick:
                 if (!focused) {
                     dragBand=readBand(side,selectedBand(side));
                     drag=h;
@@ -862,14 +852,12 @@ private:
                 next=outerBand(h.id)
                     ? L"Drag for frequency and gain    ·    Ctrl+Alt-click toggles Bell    ·    Right-click or Alt-click for 0 dB"
                     : L"Drag for frequency and gain    ·    Hold Ctrl or scroll for Q    ·    Right-click or Alt-click for 0 dB";
-            if (h.action==ConsoleTitle || h.action==ConsolePick)
+            if (h.action==ConsolePick)
                 next=L"Right-click or Alt-click to set this band to 0 dB and keep the other settings.";
             if (h.action==Toggle && isConsoleParam(h.id))
                 next=L"Bell on selects a bell curve. Bell off selects a shelf. Right-click or Alt-click resets gain only.";
             if (h.action==Toggle && (h.id==consoleModelA || h.id==consoleModelB))
                 next=L"Switch E Black / G Pink    ·    Knob positions stay fixed    ·    G has wider gain ranges";
-            if (h.action==EqView)
-                next=L"Switch between Curve and Knobs without changing the sound.";
             if (h.action==Graph) {
                 switch (graphShape(h.stage,x,y)) {
                     case LowShelf: next=L"Click to add a low shelf    ·    Click below 0 dB for a high-pass filter"; break;
@@ -1204,7 +1192,7 @@ private:
         const float angle=grAngle(needle.position);
         const auto tip=grPoint(angle,radiusGR+1);
         const float x=pivotX+(pivotY-540)*std::tan(float(angle*pi/180.));
-        float y=extraHeight;
+        float y=moduleOffset();
         a.line(x+1.4f,540+y,tip.X+1.4f,tip.Y+1+y,Color(72,55,30,10),2.3f);
         a.line(x,540+y,tip.X,tip.Y+y,Color(37,31,29),1.8f);
     }
@@ -1213,7 +1201,7 @@ private:
         stageMeters(a,1,outMeter);
         grNeedle(a);
         auto light=[&](float x,Color led,bool active) {
-            float y=497+extraHeight;
+            float y=497+moduleOffset();
             if (active) {
                 a.dot(x,y,10,fade(led,20),fade(led,14));
                 a.dot(x,y,7,fade(led,65),fade(led,55));
@@ -1272,17 +1260,13 @@ private:
         a.text(L"Zero Latency",757,29,89,31,12,zero?mint:dim,true);
         zone(LatencySwitch,-1,735,29,116,31);
         a.text(L"ANALYZER",867,6,130,20,10.5f,dim,true);
-        if (!hasPlot()) {
-            a.text(L"Curve view only",867,29,130,31,12,muted,true);
-        } else {
-            const wchar_t* sources[]={L"Off",L"In",L"Out"};
-            for (int i=0;i<3;++i) {
-                float x=867+45*i;
-                bool chosen=scope==i;
-                keyFace(a,x,29,40,31,chosen);
-                a.text(sources[i],x,29,40,31,12.5f,keyText(chosen),true);
-                zone(Scope,i,x,29,40,31);
-            }
+        const wchar_t* sources[]={L"Off",L"In",L"Out"};
+        for (int i=0;i<3;++i) {
+            float x=867+45*i;
+            bool chosen=scope==i;
+            keyFace(a,x,29,40,31,chosen);
+            a.text(sources[i],x,29,40,31,12.5f,keyText(chosen),true);
+            zone(Scope,i,x,29,40,31);
         }
         bool off=v[bypass]>=.5;
         a.dot(1037,35,21,off?fade(gold,34):panel,off?gold:edge);
@@ -1344,7 +1328,7 @@ private:
     }
 
     void spectrumPlot(Art a,int stage) {
-        if (!scope || showKnobs(stage)) return;
+        if (!scope) return;
         const auto [left,right,top]=plot(stage);
         std::array<PointF,spectrumSize+2> path{};
         for (int i=0;i<spectrumSize;++i)
@@ -1359,16 +1343,12 @@ private:
     }
 
     void modelButtons(Art a,int stage,float x) {
-        float w=87;
+        constexpr float w=87;
         if (analogue(stage)) {
-            if (focused) { x=878; w=83; }
             Color tint=pink(stage)?Color(255,145,190):white;
-            a.box(x-119,159,41,32,fade(tint,26),fade(tint,180),8);
-            a.text(pink(stage)?L"G":L"E",x-119,159,41,32,13,tint,true);
-            zone(Toggle,consoleModelA+stage,x-119,159,41,32);
-            a.box(x-70,159,63,32,field,edge,8);
-            a.text(inspect[stage]?L"Knobs":L"Curve",x-70,159,63,32,12.5f,white,true);
-            zone(EqView,stage,x-70,159,63,32);
+            a.box(x-49,159,41,32,fade(tint,26),fade(tint,180),8);
+            a.text(pink(stage)?L"G":L"E",x-49,159,41,32,13,tint,true);
+            zone(Toggle,consoleModelA+stage,x-49,159,41,32);
         }
         for (int i=0;i<2;++i,x+=w+2) {
             bool active=(v[eqModeA+stage]>=.5)==bool(i);
@@ -1381,7 +1361,7 @@ private:
         a.box(20,147,1039,bottom-110,panel,edge,18);
         a.line(514,bottom+31,566,bottom+31,muted,2.5f);
         zone(Grip,0,468,bottom+21,144,20);
-        if (hasPlot()) curveSettings.update(v,rate);
+        curveSettings.update(v,rate);
         if (focused) {
             for (int i=0;i<2;++i) {
                 float x=32+i*37;
@@ -1423,14 +1403,9 @@ private:
             zone(Focus,stage,x+100,159,92,32);
         }
         modelButtons(a,stage,focused?869:x+321);
-        if (showKnobs(stage)) {
-            if (focused && !active) a.text(L"EQ bypassed",193,159,120,32,12,gold,true);
-            consolePanel(a,stage,!focused);
-        } else {
-            if (analogue(stage)) consoleFields(a,stage);
-            else digitalFields(a,stage,c);
-            graphPanel(a,stage,c);
-        }
+        if (analogue(stage)) consoleFields(a,stage);
+        else digitalFields(a,stage,c);
+        graphPanel(a,stage,c);
     }
     void digitalFields(Art a,int stage,Color c) {
         const int selected=selection[stage];
@@ -1598,8 +1573,7 @@ private:
                 SolidBrush fill(fade(tint,active?30:12));
                 a.g.FillPolygon(&fill,path.data(),482);
             }
-            const bool bothCurves=!focused && !showKnobs(1-stage);
-            int opacity=!active?75:main?255:(!filter && bothCurves)?115:190;
+            int opacity=!active?75:main?255:(!filter && !focused)?115:190;
             Pen line(fade(tint,opacity),main?2.3f:1.6f);
             if (!main) line.SetDashStyle(filter?DashStyleDot:DashStyleDash);
             a.g.DrawLines(&line,path.data(),480);
@@ -1638,7 +1612,7 @@ private:
     }
     void responseProbe(Art a) const {
         const int stage=probeStage;
-        if (stage<0 || (focused && stage!=side) || !analogue(stage) || !inspect[stage]) return;
+        if (stage<0 || (focused && stage!=side) || !analogue(stage)) return;
         const auto [left,right,top]=plot(stage);
         if (probeX<left || probeX>right) return;
         const double f=std::min(.499*rate,20*std::pow(1000.,(probeX-left)/(right-left)));
@@ -1655,19 +1629,13 @@ private:
         label+=d>0?L"    +":L"    ";
         a.text(label+num(d,2)+L" dB",x,yy,160,30,12.5f,c,true);
     }
-    void dial(Art a,float x,float y,float r,int id,Color tint,bool large=false) {
+    void dial(Art a,float x,float y,float r,int id,Color tint) {
         const float angle=float(speedDial(id)?1.-v[id]:v[id])*270;
         const float start=specs[id].low<0 && specs[id].high>0 ? float(specs[id].norm(0))*270:0;
         auto spoke=[&](float deg,float from,float to,Color color,float w) {
             float dx=float(std::cos((135+deg)*pi/180)),dy=float(std::sin((135+deg)*pi/180));
             a.line(x+from*dx,y+from*dy,x+to*dx,y+to*dy,color,w);
         };
-        if (large) {
-            for (int j=0;j<=30;j++) {
-                bool major=j%5==0;
-                spoke(9.f*j,r+2,r+(major?8:4),major?white:muted,major?1.7f:1);
-            }
-        }
         auto disc=[&](float radius,Color hi,Color lo) {
             LinearGradientBrush b(PointF(x-radius*.4f,y-radius),PointF(x+radius*.4f,y+radius),hi,lo);
             a.g.FillEllipse(&b,x-radius,y-radius,radius*2,radius*2);
@@ -1727,7 +1695,7 @@ private:
         if(id==fetRatio) {
             for (int i=0;i<=specs[id].steps();++i)
                 spoke(270.f*i/specs[id].steps(),r+.8f,r+4.5f,i==specs[id].steps()?salmon:ivory,1.5f);
-        } else if(!large) {
+        } else {
             if(console) for(int j=0;j<=12;j++) {
                 const bool key=j%6==0;
                 spoke(22.5f*j,r-.5f,r+(key?2.f:.37f),fade(ivory,key?210:107),key?1.22f:1.f);
@@ -1744,71 +1712,12 @@ private:
         const Color colors[]={Color(217,224,235),Color(71,154,255),Color(50,213,145),Color(248,94,87)};
         return colors[n];
     }
-    void consolePanel(Art a,int stage,bool dual) {
-        const bool active=v[stage?bOn:aOn]>=.5;
-        const float origin=panelX(stage);
-        const wchar_t* names[]={L"LOW",L"LOW MID",L"HIGH MID",L"HIGH"};
-        const wchar_t* ranges[]={L"30 – 450 Hz",L"200 Hz – 2.5 kHz",L"600 Hz – 7 kHz",L"1.5 – 16 kHz"};
-        const float stretch=std::min(1.f,extraHeight/defaultExtra);
-        const float spare=std::max(0.f,extraHeight-defaultExtra);
-        const float row=(bottom+18-236)/3;
-        const float gainY=dual?236+row*.45f:284+37*stretch+.32f*spare;
-        const float big=dual?20+14*stretch:30+15*stretch;
-        const float lowerY=378+97*stretch+.73f*spare, minorRadius=21+9*stretch;
-        a.box(dual?origin:32,203,dual?496.f:1015.f,bottom-185,Color(18,24,33),Color(18,24,33),12);
-        for (int n=0;n<4;++n) {
-            int id=consoleBand(stage,n);
-            float x=dual?origin+126*n:32+256*n, w=dual?118.f:247.f, cx=x+w*.5f;
-            Color c=consoleColor(stage,n), ink=active?c:muted;
-            float titleY=dual?219.f:223.f;
-            zone(ConsoleTitle,id,x,203,w,dual?32.f:36.f);
-            if (dual) a.text(names[n],x,titleY-14,w,27,12,ink,true);
-            else {
-                a.text(names[n],x+14,209,95,27,12.5f,ink,true,false);
-                a.text(ranges[n],x+117,209,114,27,11,dim,true);
-            }
-            a.line(x+12,titleY+17,x+w-12,titleY+17,fade(ink,100),1.3f);
-            auto value=[&](int p,float u,float y,float width,float size) {
-                if (typing==p) a.box(u-width/2,y-11,width,22,back,ink,6);
-                a.text(readout(p),u-width/2,y-11,width,22,size,ink,true);
-            };
-            int g=id+consoleGain;
-            dial(a,cx,gainY,big,g,c,true);
-            if (!dual) for (int j=0;j<=6;j++) {
-                if (j==3) continue;
-                float ang=float((135+45*j)*pi/180), d=big+23;
-                double mark=(j-3)*scaleFor(g).high/3.;
-                Str label=(mark>0?L"+":L"−")+num(std::abs(mark),mark==std::round(mark)?0:1);
-                if (j==1 || j==5) d+=5;
-                a.text(label,cx+d*std::cos(ang)-21,gainY+d*std::sin(ang)-8,42,16,10.5f,dim,true);
-            }
-            value(g,cx,gainY+big+(dual?9:12),100,dual?12.5f:13.5f);
-            if (dual) zone(Dial,g,x+2,236,w-4,row);
-            else zone(Dial,g,cx-big-27,gainY-big-9,2*(big+27),2*big+33);
-            for (int k=0;k<2;k++) {
-                int p=id+(k?consoleShape:consoleHz);
-                float u=dual?cx:cx+(k?57:-57);
-                float y=dual?gainY+(k+1)*row:lowerY;
-                float radius=dual?19+7*stretch:minorRadius;
-                bool switchable=k && outerBand(n);
-                if (!dual && !switchable) a.text(k?L"Q":L"FREQ",u-48,y-radius-20,96,14,10.5f,dim,true);
-                if (switchable) {
-                    bellButton(a,p,u,y);
-                } else {
-                    dial(a,u,y,radius,p,c);
-                    if (specs[p].consoleQ) qMarks(a,u,y,radius,active?dim:muted);
-                    value(p,u,y+radius+(dual?10:13),110,12.5f);
-                    if (dual) zone(Dial,p,x+2,236+(k+1)*row,w-4,row);
-                    else zone(Dial,p,u-54,y-radius-17,108,2*radius+41);
-                }
-            }
-        }
-    }
     struct Knob {
         float x,y;
         int id;
         Str name;
         Color tint;
+        float compactHalf=0;
         bool changed=false;
     };
     void paintKnob(Art a,float x,int id,const Str& name,Color tint,float y,bool label=true) {
@@ -1824,7 +1733,24 @@ private:
         paintKnob(a,x,id,name,tint,y);
         zone(Dial,id,x-27,y-50,54,94);
     }
-    void modes(Art a,int id,float x,float w,float y=612) {
+    void paintCompact(Art a,const Knob& k) {
+        const bool sidechain=k.id==gateHP || k.id==gateLP;
+        const bool off=sidechain ? v[k.id]==defaults[k.id] : v[emphasisOn]<.5;
+        const Color tint=off && typing!=k.id ? muted:k.tint;
+        dial(a,k.x,k.y,12.5f,k.id,tint);
+        Str value=sidechain && off && typing!=k.id ? L"Off":readout(k.id);
+        if (sidechain && typing!=k.id) value=k.name+L"  "+value;
+        const Color secondary=sidechain ? Color(163,192,175):Color(204,181,149);
+        a.text(value,k.x-k.compactHalf,k.y+13,2*k.compactHalf,15,10.8f,
+               off || typing==k.id ? tint:secondary,true);
+    }
+    void compactKnob(Art a,float x,float half,int id,const Str& name,Color tint) {
+        constexpr float y=625;
+        knobs.push_back({x,y,id,name,tint,half});
+        paintCompact(a,knobs.back());
+        zone(Dial,id,x-half,y-16,2*half,46);
+    }
+    void modes(Art a,int id,float x,float w,float y=619) {
         int count=specs[id].steps()+1;
         float cell=w/count;
         for (int i=0;i<count;++i) {
@@ -1837,7 +1763,7 @@ private:
     }
     void controls(Art a) {
         auto group=[&](float x,float w,const Str& name,int id,Color c) {
-            a.box(x,474,w,170,panel,edge,16);
+            a.box(x,474,w,644-moduleTop,panel,edge,16);
             if (id>=0) {
                 a.power(x+19,497,v[id]>=.5?c:muted);
                 zone(Toggle,id,x+2,477,34,36);
@@ -1856,28 +1782,15 @@ private:
             zone(Menu,id,x-8,512,41,28);
             a.text(i?L"Low-pass":L"High-pass",x-34,484,68,26,11.8f,dim,true);
         }
-        a.text(L"SLOPE   /   dB PER OCTAVE",20,612,145,24,9.5f,dim,true);
+        a.text(L"SLOPE   /   dB PER OCTAVE",20,619,145,24,9.5f,dim,true);
         group(173,227,L"Gate",gateOn,keyTint);
         knob(a,204,gateThreshold,L"Thresh",keyTint);
         knob(a,259,gateAttack,L"Attack",keyTint);
         knob(a,314,gateHold,L"Hold",keyTint);
         knob(a,369,gateRelease,L"Release",keyTint);
-        a.text(L"SC",178,612,24,24,11,dim,true);
-        for (int i=0;i<2;++i) {
-            int id=i?gateLP:gateHP;
-            float x=204+96*i;
-            bool off=v[id]==defaults[id] && typing!=id;
-            Str value=readout(id);
-            if (off) value=L"Off";
-            else if (typing!=id) {
-                double f=plain(id,v[id]);
-                value=f>=1000?num(f/1000,2)+L"k":num(f,0);
-            }
-            a.box(x,612,91,24,back,typing==id?keyTint:edge,7);
-            a.text(i?L"LP":L"HP",x+2,612,24,24,10.5f,dim,true);
-            a.text(value,x+24,612,65,24,11.5f,off?muted:keyTint,true);
-            zone(Dial,id,x,611,91,26);
-        }
+        a.text(L"Sidechain",177,620,62,24,11,dim,true);
+        compactKnob(a,277,38,gateHP,L"HP",keyTint);
+        compactKnob(a,357,38,gateLP,L"LP",keyTint);
         group(409,169,L"",-1,gold);
         a.power(424,497,v[driveOn]>=.5?gold:muted);
         zone(Toggle,driveOn,410,477,29,36);
@@ -1890,21 +1803,17 @@ private:
         knob(a,493,mix,L"Mix",gold);
         knob(a,548,makeup,L"Trim",gold);
         const bool emph=v[emphasisOn]>=.5;
-        keyFace(a,415,612,40,24,emph);
-        a.text(L"Emph",415,612,40,24,11,keyText(emph),true);
-        zone(Toggle,emphasisOn,415,611,40,26);
-        for (int id:{emphasisHz,emphasisGain}) {
-            float x=id==emphasisHz?459:519, w=id==emphasisHz?56:53;
-            a.box(x,612,w,24,back,typing==id?gold:edge,7);
-            a.text(readout(id),x,612,w,24,10.8f,emph||typing==id?gold:muted,true);
-            zone(Dial,id,x,611,w,26);
-        }
+        keyFace(a,415,620,40,24,emph);
+        a.text(L"Emph",415,620,40,24,11,keyText(emph),true);
+        zone(Toggle,emphasisOn,415,619,40,26);
+        compactKnob(a,486,28,emphasisHz,L"",gold);
+        compactKnob(a,545,28,emphasisGain,L"",gold);
         bool fet=v[compMode]>=.5;
         Color tint=fet?lilac:ice;
         group(586,336,L"Compressor",compOn,tint);
-        modes(a,compMode,595,110,514);
+        modes(a,compMode,595,110,517);
         grFace(a);
-        constexpr float rowY=594;
+        constexpr float rowY=600;
         if (fet) {
             knob(a,616,fetInput,L"Input",tint,rowY);
             knob(a,671,fetRatio,L"Ratio",tint,rowY);
@@ -1930,10 +1839,13 @@ private:
         flow(a);
         equalizer(a);
         auto previous=a.g.Save();
-        a.g.TranslateTransform(0,extraHeight);
-        zoneOffset=extraHeight;
+        a.g.TranslateTransform(0,moduleOffset());
+        zoneOffset=moduleOffset();
         controls(a);
         zoneOffset=0;
+        a.g.Restore(previous);
+        previous=a.g.Save();
+        a.g.TranslateTransform(0,extraHeight);
         paintTip(a);
         a.g.Restore(previous);
     }
@@ -1957,16 +1869,14 @@ private:
                 tip=outerBand(drag.id)?L"Drag within the highlighted range    ·    Shift for precision    ·    Ctrl+Alt-click for Shelf or Bell"
                                       :L"Drag within the highlighted range    ·    Hold Ctrl for Q, release for gain    ·    Shift for precision";
             else if (drag.action==Nothing && !hint.empty()) tip=hint;
-            else if (showKnobs(side))
-                tip=L"Curve shows the current response    ·    Right-click or Alt-click for 0 dB    ·    Shift for precision    ·    Double-click to type";
             else if (analogue(side))
-                tip=L"Drag points for frequency and gain    ·    Ctrl-drag or scroll for mid Q    ·    Hover to read the response    ·    Knobs returns to the console";
+                tip=L"Drag points for frequency and gain    ·    Ctrl-drag or scroll for mid Q    ·    Hover to read the response";
             else if (!hasQ(v,band(side,selection[side])))
                 tip=L"Drag horizontally for cutoff    ·    Choose 12, 18 or 24 dB/oct to enable resonance";
             else if (isPass(bandShape(v,band(side,selection[side]))))
                 tip=L"Drag horizontally for cutoff    ·    Drag vertically or scroll for resonance    ·    Q 0.707 gives a smooth Butterworth roll-off";
             a.text(tip,20,650,922,24,11.7f,dim,false,false);
-            a.text(L"DundaStrip   0.14.1",1073,650,120,24,11,muted,true);
+            a.text(L"DundaStrip   0.15.0",1073,650,120,24,11,muted,true);
         }
     }
     void draw(HDC dc)
@@ -1998,18 +1908,27 @@ private:
         } else if (tipDirty || pendingKnobs()) {
             Graphics g(layer.get());
             configure(g);
-            g.TranslateTransform(0,extraHeight);
+            auto previous=g.Save();
+            g.TranslateTransform(0,moduleOffset());
             SolidBrush fill(panel);
             for (auto& k:knobs) {
                 if (!k.changed) continue;
+                k.changed=false;
+                if (k.compactHalf>0) {
+                    // Include the top tick and the value, leaving the main row intact.
+                    g.FillRectangle(&fill,k.x-k.compactHalf,k.y-17,k.compactHalf*2,45.f);
+                    paintCompact({g},k);
+                    continue;
+                }
                 // Only erase the dial and readout, leaving its label and the
                 // filter slope selector directly above it intact.
                 const float half=k.name.empty()?33.f:27.f;
-                g.FillRectangle(&fill,k.x-half,k.y-25,2*half,69.f);
+                g.FillRectangle(&fill,k.x-half,k.y-25,2*half,65.f);
                 paintKnob({g},k.x,k.id,k.name,k.tint,k.y,false);
-                k.changed=false;
             }
+            g.Restore(previous);
             if (tipDirty) {
+                g.TranslateTransform(0,extraHeight);
                 SolidBrush background(back);
                 g.FillRectangle(&background,0,647,width,height-647);
                 paintTip({g});
@@ -2042,7 +1961,7 @@ private:
                 };
                 restore(200,3,521,69);
                 restore(1072,79,1195,646+int(extraHeight));
-                restore(0,472+int(extraHeight),width,height+int(std::ceil(extraHeight)));
+                restore(0,moduleTop-2+int(extraHeight),width,height+int(std::ceil(extraHeight)));
                 configure(g);
             }
             meters({g});
@@ -2073,7 +1992,7 @@ private:
     float bottom=defaultBottom+defaultExtra,extraHeight=defaultExtra,startHeight=0,zoneOffset=0;
     bool gateOpen=false;
     bool justPlaced=false;
-    bool focused=false,autoFocus=false,pendingFocus=false,inspect[2]{},nodeFocus=false;
+    bool focused=false,autoFocus=false,pendingFocus=false,nodeFocus=false;
     Hit hover{};
     bool bandSelected=false;
     std::optional<BandData> copiedBand,dragBand;
