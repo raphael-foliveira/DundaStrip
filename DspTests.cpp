@@ -333,7 +333,21 @@ void testDriveModels()
     v[driveOn]=1; v[clipOn]=0;
     Fir fir; fir.prepare();
     Peaks peaks;
-    for(int style:{Line,Tube,SoftDrive,HardDrive}){
+    {
+        v[character]=specs[character].norm(Cubic);
+        v[amount]=0;
+        Settings s; s.update(v,48000);
+        Shaper stage;
+        // Before the ceiling, sin(t) - 4/27 sin^3(t) has only H1 and H3.
+        for (int n=0;n<480;++n) {
+            const double t=2*pi*n/48;
+            const double y=stage.process(std::sin(t),s,fir,false,peaks,nullptr,true);
+            check(std::abs(y-(8./9.*std::sin(t)+std::sin(3*t)/27.))<1.e-13,"Cubic harmonic content");
+        }
+        for(double sign:{-1.,1.}) for(double x:{1.5,1.501,2.,40.})
+            check(std::abs(cubicDrive(sign*x)-sign)<1.e-14,"Cubic stops at the stationary point");
+    }
+    for(int style:{Line,Tube,Cubic,SoftDrive,HardDrive}){
         v[character]=specs[character].norm(style);
         v[amount]=.5;
         Engine e;
@@ -922,7 +936,7 @@ int main()
     for (int hard=0;hard<2;++hard) {
         v=defaults;
         v[driveOn]=1; v[clipOn]=0;
-        v[character]=(2+hard)/3.; v[amount]=.5;
+        v[character]=specs[character].norm(hard?HardDrive:SoftDrive); v[amount]=.5;
         Shaper stage;
         Settings settings; settings.update(v,48000);
         Fir fir; fir.prepare();
@@ -935,8 +949,8 @@ int main()
         check(std::abs(driveOut-y[0])<1e-6,"Drive and Clip match");
         check(std::abs(y[0]/gain(-18)-(hard?1:.9375))<1e-4,"static transfer");
     }
-    for (int mode=0;mode<4;++mode) {
-        v=defaults; v[driveOn]=1; v[character]=mode/3.; v[amount]=.5; v[makeup]=0;
+    for (int mode=0;mode<=specs[character].steps();++mode) {
+        v=defaults; v[driveOn]=1; v[character]=specs[character].norm(mode); v[amount]=.5; v[makeup]=0;
         e.reset(v);
         for (int i=0;i<600;++i) e.process({0,.5},2);
         check(e.peaks.saturation>.6 && e.peaks.saturation<.95,"drive indicator right channel");

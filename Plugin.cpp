@@ -22,7 +22,7 @@ const FUID controllerId(0xDA59D661, 0xE9BF479A, 0xBDCD720F, 0x8D24926E);
 // A private per-instance setting, deliberately outside the automation list.
 constexpr char trackingOn[]="DundaStrip.TrackingOn";
 constexpr char trackingOff[]="DundaStrip.TrackingOff";
-constexpr int32 stateVersion=14;
+constexpr int32 stateVersion=15;
 constexpr char curveRateMessage[] = "DundaStrip.CurveSampleRate";
 constexpr const char* requests[]={"DundaStrip.Meters","DundaStrip.Input","DundaStrip.Output"};
 constexpr char fastMeters[]="DundaStrip.LevelsOnly";
@@ -54,11 +54,12 @@ static bool readState(IBStream* state, Values& values,bool& zero)
             value=.5+.75*(std::clamp(value,0.,1.)-.5);
         if (version<4 && i==ratio && value>ratioPivot)
             value=specs[ratio].norm(std::pow(20.,std::min(1.,value)));
-        // The four current detents also recall correctly on the old six-step
-        // scale. Only the two retired positions need explicit substitutions.
-        if (i==character) {
+        // Restore the previous four-choice interpretation first. In particular
+        // the six-mode Tube and Soft positions (.4 and .6) now bracket Cubic.
+        if (version<15 && i==character) {
             if (std::abs(value-.2)<1.e-6) value=specs[character].norm(Line); // Tape
-            if (std::abs(value-.8)<1.e-6) value=specs[character].norm(Tube); // Color Tube
+            else if (std::abs(value-.8)<1.e-6) value=specs[character].norm(Tube); // Color Tube
+            else value=std::round(std::clamp(value,0.,1.)*3.)/3.;
         }
         values[i]=snap(i,std::clamp(value,0.,1.));
     }
@@ -575,8 +576,8 @@ tresult PLUGIN_API Controller::setParamNormalized(ParamID id,ParamValue value)
 
 BEGIN_FACTORY_DEF("DundasDSP", "", "")
 DEF_CLASS2(INLINE_UID_FROM_FUID(dundastrip::processorId), PClassInfo::kManyInstances, kVstAudioEffectClass,
-           "DundaStrip", Vst::kDistributable, "Fx|Channel Strip", "0.13.0", kVstVersionString,
+           "DundaStrip", Vst::kDistributable, "Fx|Channel Strip", "0.14.0", kVstVersionString,
            dundastrip::Processor::create)
 DEF_CLASS2(INLINE_UID_FROM_FUID(dundastrip::controllerId), PClassInfo::kManyInstances, kVstComponentControllerClass,
-           "DundaStrip Controller", 0, "", "0.13.0", kVstVersionString, dundastrip::Controller::create)
+           "DundaStrip Controller", 0, "", "0.14.0", kVstVersionString, dundastrip::Controller::create)
 END_FACTORY

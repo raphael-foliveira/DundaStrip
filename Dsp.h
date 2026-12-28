@@ -105,6 +105,14 @@ inline double hardClip(double sample, double limit)
     return std::clamp(sample, -limit, limit);
 }
 
+// Unit small-signal slope. Stop at the stationary points so the curve
+// reaches +/-1 without folding back when the input is driven harder.
+inline double cubicDrive(double x)
+{
+    const double z=std::clamp(x,-1.5,1.5);
+    return z*(1.-(4./27.)*z*z);
+}
+
 template<int ratio, size_t taps>
 void designFir(std::array<double, taps>& fir)
 {
@@ -743,7 +751,9 @@ struct Shaper {
             if (emphasis) u=pre.process(u,s.preShelf);
             if(reference)
                 reference->push(clean,u,s,nextHead,taps,kernel,phase==0);
-            if (!final && (s.mode==Line || s.mode==Tube)) {
+            if (!final && s.mode==Cubic) {
+                d=cubicDrive(u*s.drive)*limit-u;
+            } else if (!final && (s.mode==Line || s.mode==Tube)) {
                 double z=u*s.drive;
                 if (s.mode==Line) {
                     // Symmetric, unity small-signal slope with a rounded overload.

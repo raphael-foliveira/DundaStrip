@@ -20,9 +20,9 @@ On a drum loop, leave both EQs flat and switch on **Drive**. Choose **Soft** in 
 
 ## Drive modes
 
-**Line** rounds peaks symmetrically. **Tube** saturates the two halves of the waveform differently, adding even harmonics. **Soft** and **Hard** use the same clipping curves as the output stage.
+**Line** rounds peaks symmetrically. **Tube** saturates the two halves of the waveform differently, adding even harmonics. **Cubic** adds a third harmonic to a sine wave before the curve flattens. Push it harder for more odd harmonics. **Soft** and **Hard** use the same clipping curves as the output stage.
 
-Drive stays at the same setting when you change modes. All four modes cover 0 to +36 dB. The wet level follows Line at the same Drive and emphasis settings, with a shared adjustment for both channels. Allow a moment for levels to settle when switching. Peak levels can still differ. Mix blends the dry and processed signals, and Trim adjusts the result.
+Drive stays at the same setting when you change modes. All five modes cover 0 to +36 dB. The wet level follows Line at the same Drive and emphasis settings, with a shared adjustment for both channels. Allow a moment for levels to settle when switching. Peak levels can still differ. Mix blends the dry and processed signals, and Trim adjusts the result.
 
 ![Tube with Graphic and Console EQs](Tube.png)
 
@@ -32,7 +32,7 @@ The two fields at the bottom of Drive set the high shelf frequency (100 Hz to 16
 
 Positive emphasis pushes bright sounds into saturation earlier. All frequencies share the same shaper, so a strong cymbal hit can also reduce the bass underneath it. For extreme settings, start with Drive low and bring it up while listening to the full mix.
 
-A +6 dB shelf before saturation gets a matching −6 dB shelf afterwards, with the same frequency and a fixed Q of 0.707. The shelves run at the selected internal sample rate for all four modes and travel with Drive. The frequency is capped at 45% of the host sample rate. The inverse shelf acts on the difference the shaper creates, preserving the dry path. This cancels the linear EQ change while leaving the effect of saturation audible. Drive Mix and Trim follow the shelf pair.
+A +6 dB shelf before saturation gets a matching −6 dB shelf afterwards, with the same frequency and a fixed Q of 0.707. The shelves run at the selected internal sample rate for every mode and travel with Drive. The frequency is capped at 45% of the host sample rate. The inverse shelf acts on the difference the shaper creates, preserving the dry path. This cancels the linear EQ change while leaving the effect of saturation audible. Drive Mix and Trim follow the shelf pair.
 
 Use EQ A and EQ B for broader tone shaping. For example, cut a boxy resonance before Drive and adjust the brightness independently afterwards. Moving either EQ anywhere in the chain leaves the emphasis pair intact.
 
@@ -165,6 +165,8 @@ Turn on the compressor with its power button, then choose **Clean** or **FET**. 
 - Mono and stereo, 32-bit and 64-bit sample buffers are supported. The host saves routing and effect parameters. The editor is resizable in hosts supporting VST3 resizing.
 
 ## Updating
+
+Version 0.14.0 adds Cubic between Tube and Soft in the Drive menu. Older saved settings recall the same modes as in v0.13.0. Check Drive character automation separately, especially in sessions from the six-mode era. Keep a copy of older sessions before saving in v0.14.0. Earlier versions cannot read the new state format.
 
 Version 0.13.0 adds dedicated 2× FET saturation whenever Live or Render oversampling is active. Existing sessions keep their settings. Check offline exports if you use different Live and Render rates. Zero Latency and Off preserve the original FET sound.
 
