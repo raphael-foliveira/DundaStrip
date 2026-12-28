@@ -20,11 +20,11 @@ On a drum loop, leave both EQs flat and switch on **Drive**. Choose **Soft** in 
 
 ## Drive modes
 
-**Line** rounds peaks symmetrically. **Tube** saturates the two halves of the waveform differently, adding even harmonics. **Cubic** adds a third harmonic to a sine wave before the curve flattens. Push it harder for more odd harmonics. **Soft** and **Hard** use the same clipping curves as the output stage.
+**Tanh** rounds peaks symmetrically. **Biased Tanh** saturates the two halves of the waveform differently, adding even harmonics. **Cubic** adds a third harmonic to a sine wave before the curve flattens. Push it harder for more odd harmonics. **Soft** and **Hard** use the same clipping curves as the output stage.
 
-Drive stays at the same setting when you change modes. All five modes cover 0 to +36 dB. The wet level follows Line at the same Drive and emphasis settings, with a shared adjustment for both channels. Allow a moment for levels to settle when switching. Peak levels can still differ. Mix blends the dry and processed signals, and Trim adjusts the result.
+Drive stays at the same setting when you change modes. All five modes cover 0 to +36 dB. The wet level follows Tanh at the same Drive and emphasis settings, with a shared adjustment for both channels. Allow a moment for levels to settle when switching. Peak levels can still differ. Mix blends the dry and processed signals, and Trim adjusts the result.
 
-![Tube with Graphic and Console EQs](Tube.png)
+![Biased Tanh with Graphic and Console EQs](BiasedTanh.png)
 
 ## Drive emphasis
 
@@ -124,7 +124,7 @@ The compressor’s **GR** needle measures gain reduction in dB. It rests on the 
 
 **Analyzer** shows the stereo spectrum under the EQ curves. **In** reads the signal after input gain. **Out** reads the final output after trim and is selected when the editor opens. **Off** hides the spectrum and stops analysis. The display uses an 8192-sample Hann window and combines left and right power so opposite polarities remain visible. The blue fill spans −96 to 0 dBFS from bottom to top. The numbered vertical axis on the left refers to EQ gain.
 
-The **Drive** and **Clip** lights show the strongest attenuation on either channel and hold peaks for 160 ms. Drive includes Mix and excludes automatic level matching, Trim, DC removal and the expanding half-cycle of Tube. Clip measures attenuation before output trim.
+The **Drive** and **Clip** lights show the strongest attenuation on either channel and hold peaks for 160 ms. Drive includes Mix and excludes automatic level matching, Trim, DC removal and the expanding half-cycle of Biased Tanh. Clip measures attenuation before output trim.
 
 | Drive and Clip lights | Attenuation |
 | --- | --- |
@@ -156,7 +156,7 @@ Turn on the compressor with its power button, then choose **Clean** or **FET**. 
 
 ## Processing
 
-- **Line** has a symmetric, rounded overload curve. **Tube** uses an asymmetric curve that generates even harmonics, with a DC servo. These are original transfer functions inspired by line and tube stages. Neither models a specific hardware unit.
+- **Tanh** uses a symmetric hyperbolic tangent. **Biased Tanh** shifts the input by 0.32, subtracts the resulting offset and normalizes the slope at zero. The asymmetry adds even harmonics. A 7 Hz DC servo removes residual bias.
 - **Soft** and **Hard** use PeakShifter's quadratic knee and hard ceiling. Drive is gain compensated. In either clipping mode, +12 dB Drive corresponds to a −12 dB threshold before level matching, Mix and Trim. Mix blends the delayed dry and processed paths. Trim applies to the blend.
 - In **Oversampling**, choose **Live** (default Off) and **Render** (default 4×) independently. Drive and Clip use the selected rate. Off keeps FET at 1×. Selecting 2×, 4× or 8× runs FET saturation at 2× to reduce aliasing without changing the detector or gain-reduction timing. Clean always runs at the host rate.
 - Render applies when the VST3 host signals offline processing. Real-time bounces can use Live. Match the settings to hear the same processing in both modes. Existing projects using FET with oversampling enabled can sound different, especially in All mode. Set both menus to Off for the original 1× signal path.
@@ -165,6 +165,8 @@ Turn on the compressor with its power button, then choose **Clean** or **FET**. 
 - Mono and stereo, 32-bit and 64-bit sample buffers are supported. The host saves routing and effect parameters. The editor is resizable in hosts supporting VST3 resizing.
 
 ## Updating
+
+Version 0.14.1 renames Line to **Tanh** and Tube to **Biased Tanh**. The curves, mode order, saved settings and automation values are unchanged.
 
 Version 0.14.0 adds Cubic between Tube and Soft in the Drive menu. Older saved settings recall the same modes as in v0.13.0. Check Drive character automation separately, especially in sessions from the six-mode era. Keep a copy of older sessions before saving in v0.14.0. Earlier versions cannot read the new state format.
 

@@ -64,7 +64,7 @@ enum Param {
     compMode=consoleBands+32, fetInput, fetRatio, fetAttack, fetRelease, fetMix, fetOutput,
     consoleModelA, consoleModelB, parameterCount
 };
-enum DriveStyle { Line, Tube, Cubic, SoftDrive, HardDrive };
+enum DriveStyle { Tanh, BiasedTanh, Cubic, SoftDrive, HardDrive };
 
 enum ConsoleField { legacyConsoleOn, consoleGain, consoleHz, consoleShape };
 constexpr int consoleBand(int side,int n) { return consoleBands+(side*4+n)*4; }
@@ -178,7 +178,7 @@ inline const auto specs = [] {
     s[lpHz]={"Low-pass","Hz",300,22000,22000,true};
     choice(hpSlope,"HP slope",{"6","12","18","24"},1);
     choice(lpSlope,"LP slope",{"6","12","18","24"},1);
-    choice(character,"Drive character",{"Line","Tube","Cubic","Soft","Hard"});
+    choice(character,"Drive character",{"Tanh","Biased Tanh","Cubic","Soft","Hard"});
     s[amount]={"Drive","dB",0,36,9};
     s[mix]={"Drive mix","%",0,100,100};
     s[makeup]={"Drive trim","dB",-18,18,0};

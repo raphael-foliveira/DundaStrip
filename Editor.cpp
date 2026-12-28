@@ -888,7 +888,7 @@ private:
             if (h.action==Dial && fetGain(h.id))
                 next=L"Alt-drag Input or Output to move the other gain by the opposite amount. Hold Shift for fine adjustment.";
             if (h.action==Menu && h.id==character)
-                next=L"Wet levels follow Line at the same Drive setting. Use Trim to match bypass.";
+                next=L"Wet levels follow Tanh at the same Drive setting. Use Trim to match bypass.";
             if (h.action==Menu && (h.id==liveOS || h.id==renderOS))
                 next=L"Drive and Clip use the selected rate. FET saturation runs at 2× whenever oversampling is enabled.";
             if (h.action==Dial && h.id==fetMix)
@@ -1883,7 +1883,8 @@ private:
         zone(Toggle,driveOn,410,477,29,36);
         a.text(L"Drive",434,480,68,33,13.f,white,true,false);
         a.box(476,485,79,24,field,edge,7);
-        a.text(readout(character)+L" ▾",476,485,79,24,11.5f,gold,true);
+        const float modeSize=plain(character,v[character])==BiasedTanh?10.5f:11.5f;
+        a.text(readout(character)+L" ▾",476,485,79,24,modeSize,gold,true);
         zone(Menu,character,476,483,79,28);
         knob(a,438,amount,L"Drive",gold);
         knob(a,493,mix,L"Mix",gold);
@@ -1965,7 +1966,7 @@ private:
             else if (isPass(bandShape(v,band(side,selection[side]))))
                 tip=L"Drag horizontally for cutoff    ·    Drag vertically or scroll for resonance    ·    Q 0.707 gives a smooth Butterworth roll-off";
             a.text(tip,20,650,922,24,11.7f,dim,false,false);
-            a.text(L"DundaStrip   0.14.0",1073,650,120,24,11,muted,true);
+            a.text(L"DundaStrip   0.14.1",1073,650,120,24,11,muted,true);
         }
     }
     void draw(HDC dc)

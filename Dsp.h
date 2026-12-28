@@ -582,7 +582,7 @@ struct Settings {
         const bool internalRateChanged=rateChanged || previousOS!=os;
         emphasize=on[Drive] && v[emphasisOn]>=.5 && v[emphasisGain]!=.5;
         const bool emphasisChanged=changed({driveOn,emphasisOn,emphasisHz,emphasisGain});
-        if (on[Drive] && mode!=Line && (emphasisChanged || changed({character,amount})))
+        if (on[Drive] && mode!=Tanh && (emphasisChanged || changed({character,amount})))
             match.update(rate,emphasize,p(emphasisHz),p(emphasisGain));
         if (emphasize && (internalRateChanged || emphasisChanged)) {
             const double f=std::min(rate*.45,p(emphasisHz));
@@ -672,7 +672,7 @@ struct Fir {
         return os==1?x2.data():os==2?x4.data():x8.data();
     }
 };
-// Decimate the dry and Line references with the same kernel and phase as
+// Decimate the dry and Tanh references with the same kernel and phase as
 // the wet path. The part of the dry signal outside the FIR passband skips
 // the shaper entirely and must skip gain matching as well.
 struct MatchResampler {
@@ -753,9 +753,9 @@ struct Shaper {
                 reference->push(clean,u,s,nextHead,taps,kernel,phase==0);
             if (!final && s.mode==Cubic) {
                 d=cubicDrive(u*s.drive)*limit-u;
-            } else if (!final && (s.mode==Line || s.mode==Tube)) {
+            } else if (!final && (s.mode==Tanh || s.mode==BiasedTanh)) {
                 double z=u*s.drive;
-                if (s.mode==Line) {
+                if (s.mode==Tanh) {
                     // Symmetric, unity small-signal slope with a rounded overload.
                     d=std::tanh(z)*limit-u;
                 } else {
@@ -773,10 +773,10 @@ struct Shaper {
                     peaks.reduction=std::max(peaks.reduction,std::abs(d/u));
             }
             // Compare the mixed transfer to unity before trim and DC removal.
-            // A tube's expanding half-cycle is not attenuation.
+            // Exclude the expanding half-cycle of Biased Tanh.
             if (!final && std::abs(u)>1.e-7)
                 peaks.saturation=std::max(peaks.saturation,-s.wet*d/u);
-            if (!final && s.mode==Tube) d-=bias;
+            if (!final && s.mode==BiasedTanh) d-=bias;
             // PeakShifter's matched pair at the internal sample rate:
             // H^-1(shape(Hx)) = x + H^-1(shape(Hx) - Hx).
             // Only the nonlinear difference needs the inverse shelf. This
@@ -797,7 +797,7 @@ struct Shaper {
     }
 };
 
-// Measure the selected wet path against Line on the same delayed input.
+// Measure the selected wet path against Tanh on the same delayed input.
 // Both channels share one correction. No gain is learned from the dry mix,
 // user trim, downstream clipper or compressor.
 struct DriveMatch {
@@ -820,14 +820,14 @@ struct DriveMatch {
         for(int c=0;c<channels;++c) {
             double u=dry[c];
             input+=u*u;
-            double line=resampled[c].result[1];
+            double tanhReference=resampled[c].result[1];
             if(!useResampled) {
                 if(s.emphasize) u=pre[c].process(u,m.pre);
                 double d=std::tanh(u*s.drive)/s.drive-u;
                 if(s.emphasize) d=post[c].process(d,m.post);
-                line=dry[c]+d;
+                tanhReference=dry[c]+d;
             }
-            ref+=reference[c].energy(line,m);
+            ref+=reference[c].energy(tanhReference,m);
             signal+=actual[c].energy(wet[c],m);
         }
         // Stop the averaging window in gaps. After a long rest, let the
@@ -976,7 +976,7 @@ struct Chain {
         for (int c=0;c<channels;++c) x[c]*=s.in;
         for (int m:s.order) {
             if (m==Drive) {
-                bool matchedOS=s.on[Drive] && s.os && s.mode!=Line;
+                bool matchedOS=s.on[Drive] && s.os && s.mode!=Tanh;
                 Pair dry{},wetBand{};
                 for (int c=0;c<channels;++c) {
                     auto* ref=matchedOS?&match.resampled[c]:nullptr;
@@ -986,7 +986,7 @@ struct Chain {
                     wetBand[c]=ref?x[c]-(dry[c]-ref->result[0]):x[c];
                 }
                 if (s.on[Drive]) {
-                    double scale=s.mode==Line?1.:match.process(dry,wetBand,channels,s,matchedOS);
+                    double scale=s.mode==Tanh?1.:match.process(dry,wetBand,channels,s,matchedOS);
                     for(int c=0;c<channels;++c) {
                         double wet=matchedOS?x[c]+(scale-1)*wetBand[c]:x[c]*scale;
                         x[c]=(dry[c]+s.wet*(wet-dry[c]))*s.trim;
@@ -1079,7 +1079,7 @@ class Engine {
                 for(auto& f:current.match.post) f={};
             } else current.match={};
         }
-        else if (previousDrive!=current.s.drive && current.s.mode!=Line) {
+        else if (previousDrive!=current.s.drive && current.s.mode!=Tanh) {
             // Retire measurements from the previous drive setting as the
             // knob moves. Keep the actual gain continuous through automation.
             double retain=std::min(previousDrive,current.s.drive)/std::max(previousDrive,current.s.drive);

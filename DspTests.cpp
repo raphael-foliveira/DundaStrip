@@ -347,7 +347,7 @@ void testDriveModels()
         for(double sign:{-1.,1.}) for(double x:{1.5,1.501,2.,40.})
             check(std::abs(cubicDrive(sign*x)-sign)<1.e-14,"Cubic stops at the stationary point");
     }
-    for(int style:{Line,Tube,Cubic,SoftDrive,HardDrive}){
+    for(int style:{Tanh,BiasedTanh,Cubic,SoftDrive,HardDrive}){
         v[character]=specs[character].norm(style);
         v[amount]=.5;
         Engine e;
@@ -366,10 +366,10 @@ void testDriveModels()
         double f=std::hypot(re[0],im[0]);
         double fundamental=level(f/12000)+12,h2=std::hypot(re[1],im[1])/f,h3=std::hypot(re[2],im[2])/f;
         std::printf("Drive %d fundamental %+.3f dB, H2 %.3f%% H3 %.3f%%\n",style,fundamental,100*h2,100*h3);
-        if(style==Line)
-            check(h2<1.e-6 && std::abs(h3-.1684)<.001,"Line harmonic signature");
-        else if(style==Tube)
-            check(std::abs(h2-.1154)<.001 && std::abs(h3-.1525)<.001,"Tube harmonic signature");
+        if(style==Tanh)
+            check(h2<1.e-6 && std::abs(h3-.1684)<.001,"Tanh harmonic signature");
+        else if(style==BiasedTanh)
+            check(std::abs(h2-.1154)<.001 && std::abs(h3-.1525)<.001,"Biased Tanh harmonic signature");
         else
             check(h2<1.e-6 && h3>.1,"symmetric clipping harmonics");
         for(double sr:{32000.,44100.,48000.,96000.,192000.}) for(int os=0;os<=3;++os){
@@ -403,10 +403,10 @@ void testDriveMatching()
         Engine e;
         e.prepare(48000);
         v[amount]=specs[amount].norm(driveDb);
-        double linePower=0;
+        double referencePower=0;
         for(int mode=0;mode<=specs[character].steps();++mode) {
             v[character]=specs[character].norm(mode);
-            if(mode==Line) e.reset(v);
+            if(mode==Tanh) e.reset(v);
             else e.set(v);
             DriveMatch::Detector meter[2]{};
             double power=0,early=0;
@@ -417,13 +417,13 @@ void testDriveMatching()
                 if(i<4800) early+=energy;
                 if(i>=19200) power+=energy;
             }
-            if(mode==Line) linePower=power;
-            check(std::abs(10*std::log10(early/linePower))<.7,"Drive switch first 100 ms");
-            check(std::abs(10*std::log10(power/linePower))<.12,"Drive steady level follows Line");
+            if(mode==Tanh) referencePower=power;
+            check(std::abs(10*std::log10(early/referencePower))<.7,"Drive switch first 100 ms");
+            check(std::abs(10*std::log10(power/referencePower))<.12,"Drive steady level follows Tanh");
         }
     }
     // Verify one shared wet gain and the order of matching, Mix and Trim.
-    v[character]=specs[character].norm(Tube);
+    v[character]=specs[character].norm(BiasedTanh);
     v[mix]=.5; v[makeup]=specs[makeup].norm(3);
     Settings s; s.update(v,48000);
     Shaper raw[2];
@@ -652,7 +652,7 @@ void zeroLatencyTests() {
         }
         auto v=defaults;
         v[driveOn]=v[compOn]=v[compMode]=1;
-        v[character]=specs[character].norm(Tube);
+        v[character]=specs[character].norm(BiasedTanh);
         auto alternate=v;
         alternate[liveOS]=alternate[renderOS]=1;
         e.reset(alternate,true);

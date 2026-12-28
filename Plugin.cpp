@@ -57,8 +57,8 @@ static bool readState(IBStream* state, Values& values,bool& zero)
         // Restore the previous four-choice interpretation first. In particular
         // the six-mode Tube and Soft positions (.4 and .6) now bracket Cubic.
         if (version<15 && i==character) {
-            if (std::abs(value-.2)<1.e-6) value=specs[character].norm(Line); // Tape
-            else if (std::abs(value-.8)<1.e-6) value=specs[character].norm(Tube); // Color Tube
+            if (std::abs(value-.2)<1.e-6) value=specs[character].norm(Tanh); // Tape
+            else if (std::abs(value-.8)<1.e-6) value=specs[character].norm(BiasedTanh); // Color Tube
             else value=std::round(std::clamp(value,0.,1.)*3.)/3.;
         }
         values[i]=snap(i,std::clamp(value,0.,1.));
@@ -576,8 +576,8 @@ tresult PLUGIN_API Controller::setParamNormalized(ParamID id,ParamValue value)
 
 BEGIN_FACTORY_DEF("DundasDSP", "", "")
 DEF_CLASS2(INLINE_UID_FROM_FUID(dundastrip::processorId), PClassInfo::kManyInstances, kVstAudioEffectClass,
-           "DundaStrip", Vst::kDistributable, "Fx|Channel Strip", "0.14.0", kVstVersionString,
+           "DundaStrip", Vst::kDistributable, "Fx|Channel Strip", "0.14.1", kVstVersionString,
            dundastrip::Processor::create)
 DEF_CLASS2(INLINE_UID_FROM_FUID(dundastrip::controllerId), PClassInfo::kManyInstances, kVstComponentControllerClass,
-           "DundaStrip Controller", 0, "", "0.14.0", kVstVersionString, dundastrip::Controller::create)
+           "DundaStrip Controller", 0, "", "0.14.1", kVstVersionString, dundastrip::Controller::create)
 END_FACTORY

@@ -220,7 +220,7 @@ int wmain(int argc,wchar_t** argv)
                 val(base+consoleShape)==1,"bypassed console bands recall flat");
     require(ctl->setComponentState(state(8,defaults))==kResultOk && !val(eqModeA) && !val(eqModeB),"v8 loads in Graphic mode");
     for(int old=0;old<4;++old) {
-        const int styles[]={Line,Tube,SoftDrive,HardDrive};
+        const int styles[]={Tanh,BiasedTanh,SoftDrive,HardDrive};
         auto prev=defaults;
         prev[character]=old/3.;
         prev[amount]=.68;
@@ -233,7 +233,7 @@ int wmain(int argc,wchar_t** argv)
     ParameterInfo driveList{};
     require(ctl->getParameterInfo(character,driveList)==kResultOk && driveList.stepCount==4 &&
             (driveList.flags&ParameterInfo::kIsList),"Drive exposes five host choices");
-    const wchar_t* driveNames[]={L"Line",L"Tube",L"Cubic",L"Soft",L"Hard"};
+    const wchar_t* driveNames[]={L"Tanh",L"Biased Tanh",L"Cubic",L"Soft",L"Hard"};
     for(int i=0;i<5;++i) {
         String128 name{};
         require(ctl->getParamStringByValue(character,i/4.,name)==kResultOk &&
@@ -241,7 +241,7 @@ int wmain(int argc,wchar_t** argv)
         require(ctl->setParamNormalized(character,i/4.)==kResultOk && val(character)==i/4.,"Drive automation");
     }
     for(int old=0;old<6;++old) {
-        constexpr int fallback[]={Line,Line,Tube,SoftDrive,Tube,HardDrive};
+        constexpr int fallback[]={Tanh,Tanh,BiasedTanh,SoftDrive,BiasedTanh,HardDrive};
         auto prev=defaults;
         prev[character]=old/5.;
         prev[amount]=.42; prev[mix]=.64; prev[makeup]=.55; prev[emphasisGain]=.6;
@@ -1105,13 +1105,13 @@ int wmain(int argc,wchar_t** argv)
     require(movements>=3 && val(fetInput)>previousInput,"GR stays live during FET Input drag");
     SendMessageW(child,WM_LBUTTONUP,0,MAKELPARAM(616,708));
     require(ctl->setParamNormalized(fetInput,previousInput)==kResultOk,"restore FET Input");
-    for(int style:{SoftDrive,Tube,Cubic}){
+    for(int style:{SoftDrive,BiasedTanh,Cubic}){
         patch[character]=specs[character].norm(style);
         require(component->setState(state(15,patch,0))==kResultOk,"new drive audio state");
         require(ctl->setComponentState(state(15,patch,0))==kResultOk && val(amount)==patch[amount] &&
                 val(character)==patch[character],"drive state with shared gain");
         run(48);
-        int pic=style==SoftDrive?20:style==Tube?21:25;
+        int pic=style==SoftDrive?20:style==BiasedTanh?21:29;
         render(argc>pic?argv[pic]:nullptr);
     }
     require(f->countClasses()==2,"only one processor and its controller");
