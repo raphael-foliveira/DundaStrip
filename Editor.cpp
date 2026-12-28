@@ -1091,7 +1091,7 @@ private:
             const float s=std::sin(angle),c=std::cos(angle),r=major?118.f:121.f;
             const auto color=db>=0?red:ink;
             a.line(cx+124*s,149-124*c,cx+r*s,149-r*c,color,major?1.3f:1.f);
-            if(major) a.text((db==1?L"+":L"")+std::to_wstring(db),cx+132*s-10,149-132*c-7,20,14,9.5f,color,true);
+            if(major) a.text(std::to_wstring(db),cx+132*s-10,149-132*c-7,20,14,9.5f,color,true);
         }
         a.text(stage?L"OUT":L"IN",cx-29,42,58,17,10.7f,ink,true);
         for(int sign:{-1,1}) a.line(cx+29*sign,50,cx+39*sign,50,fade(ink,100));
