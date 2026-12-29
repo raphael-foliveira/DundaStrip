@@ -166,6 +166,8 @@ Turn on the compressor with its power button, then choose **Clean** or **FET**. 
 
 ## Updating
 
+Version 0.15.1 reduces CPU use for oversampled Drive and for the output clipper when its input stays safely below clipping. At 0% Mix, Drive skips unused work while keeping the history needed when you bring the wet signal back. Audio, routing, latency, saved settings and automation are unchanged from v0.15.0. Existing sessions need no adjustments.
+
 Version 0.15.0 opens Console EQ directly on the curve. The separate knob view and view switch are gone. Select a band to use its colored controls above the graph. Drive emphasis and Gate sidechain now use compact knobs with permanent readouts. The IN and OUT VU scales read 0, 1, 2, 3 at the red end. Meter calibration, audio processing, saved settings and automation are unchanged from v0.14.1.
 
 Version 0.14.1 renames Line to **Tanh** and Tube to **Biased Tanh**. The curves, mode order, saved settings and automation values are unchanged.
