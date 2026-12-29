@@ -703,6 +703,7 @@ int main()
 {
     testLevelMeters();
     zeroLatencyTests();
+    testDriveResampling(check);
     testCachedSettings(check);
     testIdleFir(check);
     testDriveModels();

@@ -679,19 +679,37 @@ struct MatchResampler {
     std::array<Pair,2*maxTaps> history{};
     FilterState post{};
     Pair result{};
-    void push(double dry,double u,const Settings& s,int head,int taps,const double* kernel,bool emit) {
+    void push(double dry,double u,const Settings& s,int head,int taps) {
         double d=std::tanh(u*s.drive)/s.drive-u;
         if(s.emphasize) d=post.process(d,s.postShelf);
         history[head]=history[head+taps]=Pair{dry,dry+d};
-        if(emit) {
-            result={};
-            for(int i=0;i<taps;++i) {
-                result[0]+=history[head+i][0]*kernel[i];
-                result[1]+=history[head+i][1]*kernel[i];
-            }
+    }
+    // Three independent sums in one kernel walk. Preserve each tap order:
+    // rounding changes here can feed back into the linked level detector.
+    double decimate(const double* wet,int head,int taps,const double* kernel) {
+        double correction=0;
+        Pair sums{};
+        for(int i=0;i<taps;++i) {
+            const double k=kernel[i];
+            sums[0]+=history[head+i][0]*k;
+            sums[1]+=history[head+i][1]*k;
+            correction+=wet[i]*k;
         }
+        result=sums;
+        return correction;
     }
 };
+
+// Accumulate adjacent Drive phases together. Each lane still sums in
+// chronological tap order. Only phase zero has a final unpaired tap.
+template<int Factor>
+inline void drivePhases(const double* history,const double* kernel,int delay,double* sums) {
+    std::fill_n(sums,Factor,0.);
+    for(int i=0;i<delay;++i)
+        for(int p=0;p<Factor;++p)
+            sums[p]+=history[i]*kernel[i*Factor+p];
+    sums[0]+=history[delay]*kernel[delay*Factor];
+}
 
 // Oversample only the nonlinear residual. A purely linear signal comes back
 // unchanged, including its top octave, after the allocated group delay.
@@ -739,10 +757,17 @@ struct Shaper {
         double limit=final?s.limit:1/s.drive;
         const double* kernel=fir.coefficients(s.os,delay);
         if (factor>1) residual=taps;
+        double phases[8];
+        if (!final && factor>1) {
+            if (factor==2) drivePhases<2>(history.data(),kernel,delay,phases);
+            else if (factor==4) drivePhases<4>(history.data(),kernel,delay,phases);
+            else drivePhases<8>(history.data(),kernel,delay,phases);
+        }
         for (int phase=0;phase<factor;++phase) {
             double d=0, u=0;
             const int nextHead=head ? head-1 : taps-1;
             if (factor==1) u=delayed;
+            else if (!final) u=phases[phase]*factor;
             else {
                 for (int i=phase;i<taps;i+=factor) u+=history[i/factor]*kernel[i];
                 u*=factor;
@@ -750,7 +775,7 @@ struct Shaper {
             double clean=u;
             if (emphasis) u=pre.process(u,s.preShelf);
             if(reference)
-                reference->push(clean,u,s,nextHead,taps,kernel,phase==0);
+                reference->push(clean,u,s,nextHead,taps);
             if (!final && s.mode==Cubic) {
                 d=cubicDrive(u*s.drive)*limit-u;
             } else if (!final && (s.mode==Tanh || s.mode==BiasedTanh)) {
@@ -786,7 +811,10 @@ struct Shaper {
             head=nextHead;
             delta[head]=delta[head+taps]=d;
             if (phase==0)
-                for (int i=0;i<taps;++i) correction+=delta[head+i]*kernel[i];
+            {
+                if (reference) correction=reference->decimate(delta.data()+head,head,taps,kernel);
+                else for (int i=0;i<taps;++i) correction+=delta[head+i]*kernel[i];
+            }
         }
         if (!final) return delayed+correction;
         // Enforce the sample ceiling even when decimation overshoots.
