@@ -722,6 +722,15 @@ struct Shaper {
     double process(double x,const Settings& s,const Fir& fir,bool final,Peaks& peaks,
                    MatchResampler* reference=nullptr,bool zeroLatency=false)
     {
+        // Keep the larger FIR loops out of the default 1x path.
+        if (s.os==0) return run<false>(x,s,fir,final,peaks,reference,zeroLatency);
+        return run<true>(x,s,fir,final,peaks,reference,zeroLatency);
+    }
+private:
+    template<bool oversampled>
+    double run(double x,const Settings& s,const Fir& fir,bool final,Peaks& peaks,
+               MatchResampler* reference,bool zeroLatency)
+    {
         const int delay=final?s.clipDelay:s.driveDelay;
         double delayed=x;
         if (!zeroLatency) {
@@ -733,7 +742,7 @@ struct Shaper {
         bool active=final?s.clipping:s.on[Drive];
         const bool emphasis=!final && s.emphasize;
         if (!emphasis) { pre={}; post={}; }
-        const int factor=1<<s.os;
+        const int factor=oversampled ? 1<<s.os : 1;
         const int taps=delay*factor+1;
         if (!active) {
             if (factor>1) {
