@@ -706,6 +706,7 @@ int main()
     testCachedSettings(check);
     testIdleFir(check);
     testDriveModels();
+    testDryDriveWake(check);
     testDriveMatching();
     testCompressors();
     testFetOversampling();
