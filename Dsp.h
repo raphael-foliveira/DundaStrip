@@ -784,6 +784,12 @@ private:
             if (factor>1) advanceZeros(factor,taps);
             return delayed;
         }
+        // At exactly dry the Tanh path has no matcher. At 1x without
+        // emphasis only the dry delay above has memory. Otherwise keep
+        // advancing the shelves and oversampled residual for a wet return.
+        const bool dryDrive=!final && s.wet==0;
+        const bool dryTanh=dryDrive && s.mode==Tanh;
+        if (dryTanh && factor==1 && !emphasis) return delayed;
         double limit=final?s.limit:1/s.drive;
         const double* kernel=fir.coefficients(s.os,delay);
         // A base-rate peak check alone is insufficient: interpolation can
@@ -851,7 +857,7 @@ private:
             }
             // Compare the mixed transfer to unity before trim and DC removal.
             // Exclude the expanding half-cycle of Biased Tanh.
-            if (!final && std::abs(u)>1.e-7)
+            if (!final && !dryDrive && std::abs(u)>1.e-7)
                 peaks.saturation=std::max(peaks.saturation,-s.wet*d/u);
             if (!final && s.mode==BiasedTanh) d-=bias;
             // PeakShifter's matched pair at the internal sample rate:
@@ -862,6 +868,7 @@ private:
             if (factor==1) { correction=d; break; }
             head=nextHead;
             delta[head]=delta[head+taps]=d;
+            if (dryTanh) continue;
             if (phase==0)
             {
                 if (reference) correction=reference->decimate(delta.data()+head,head,taps,kernel);
@@ -1069,7 +1076,12 @@ struct Chain {
                     wetBand[c]=ref?x[c]-(dry[c]-ref->result[0]):x[c];
                 }
                 if (s.on[Drive]) {
+                    // The other modes must keep learning even at zero Mix.
                     double scale=s.mode==Tanh?1.:match.process(dry,wetBand,channels,s,matchedOS);
+                    if (s.wet==0) {
+                        for(int c=0;c<channels;++c) x[c]=dry[c]*s.trim;
+                        continue;
+                    }
                     for(int c=0;c<channels;++c) {
                         double wet=matchedOS?x[c]+(scale-1)*wetBand[c]:x[c]*scale;
                         x[c]=(dry[c]+s.wet*(wet-dry[c]))*s.trim;

@@ -708,6 +708,7 @@ int main()
     testIdleFir(check);
     testLinearClipFir(check);
     testDriveModels();
+    testDryDriveWake(check);
     testDriveMatching();
     testCompressors();
     testFetOversampling();
