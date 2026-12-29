@@ -663,9 +663,27 @@ struct Fir {
     std::array<double,sharedDelay*2+1> short2{};
     std::array<double,sharedDelay*4+1> short4{};
     std::array<double,sharedDelay*8+1> short8{};
+    std::array<double,3> quietScale{}, shortQuietScale{};
+    // Bound every interpolated phase by the largest absolute history
+    // sample times the phase's L1 gain, allowing for rounding error.
+    template<size_t N>
+    static double linearScale(const std::array<double,N>& kernel,int factor) {
+        double bound=1.;
+        for(int phase=0;phase<factor;++phase) {
+            double sum=0;
+            for(size_t i=phase;i<N;i+=factor) sum+=std::abs(kernel[i]);
+            bound=std::max(bound,sum*factor);
+        }
+        return (1.-1.e-12)/bound;
+    }
     void prepare() {
         designFir<2>(x2); designFir<4>(x4); designFir<8>(x8);
         trimFir(x2,short2); trimFir(x4,short4); trimFir(x8,short8);
+        quietScale={linearScale(x2,2),linearScale(x4,4),linearScale(x8,8)};
+        shortQuietScale={linearScale(short2,2),linearScale(short4,4),linearScale(short8,8)};
+    }
+    double linearScale(int os,int delay) const {
+        return (delay==sharedDelay?shortQuietScale:quietScale)[os-1];
     }
     const double* coefficients(int os,int delay) const {
         if (delay==sharedDelay) return os==1?short2.data():os==2?short4.data():short8.data();
@@ -701,6 +719,24 @@ struct Shaper {
     std::array<double,2*maxTaps> delta{};
     int head=0, residual=0;
     double bias=0;
+
+    // Push known zero residuals while preserving the mirrored ring and
+    // cursor. A drained ring need not be written again.
+    void advanceZeros(int count,int taps) {
+        const int next=head-count;
+        if (residual) {
+            const int lower=std::max(0,next);
+            auto zero=[&](int first,int last) {
+                std::fill(delta.begin()+first,delta.begin()+last,0.);
+                std::fill(delta.begin()+first+taps,delta.begin()+last+taps,0.);
+            };
+            zero(lower,head);
+            if (next<0) zero(next+taps,taps);
+            residual=std::max(0,residual-count);
+        }
+        head=next<0?next+taps:next;
+    }
+
     double process(double x,const Settings& s,const Fir& fir,bool final,Peaks& peaks,
                    MatchResampler* reference=nullptr,bool zeroLatency=false)
     {
@@ -718,26 +754,33 @@ struct Shaper {
         const int factor=1<<s.os;
         const int taps=delay*factor+1;
         if (!active) {
-            if (factor>1) {
-                // Equivalent to pushing factor zero residuals. Once no
-                // prior residual can remain, only rotate the write cursor.
-                const int next=head-factor;
-                if (residual) {
-                    const int lower=std::max(0,next);
-                    auto zero=[&](int first,int last) {
-                        std::fill(delta.begin()+first,delta.begin()+last,0.);
-                        std::fill(delta.begin()+first+taps,delta.begin()+last+taps,0.);
-                    };
-                    zero(lower,head);
-                    if (next<0) zero(next+taps,taps);
-                    residual=std::max(0,residual-factor);
-                }
-                head=next<0?next+taps:next;
-            }
+            if (factor>1) advanceZeros(factor,taps);
             return delayed;
         }
         double limit=final?s.limit:1/s.drive;
         const double* kernel=fir.coefficients(s.os,delay);
+        // A base-rate peak check alone is insufficient: interpolation can
+        // overshoot between samples. Only skip the final clipper when the
+        // entire support of every phase is provably below its linear knee.
+        // Keep emitting any existing nonlinear residual at the same phase
+        // and in the same summation order as the full calculation.
+        bool linear=false;
+        if (final && factor>1) {
+            const double knee=s.hard?limit:.75*limit;
+            const double safe=knee*fir.linearScale(s.os,delay);
+            linear=true;
+            for (int i=0;i<=delay;++i)
+                if (!(std::abs(history[i])<=safe)) { linear=false; break; }
+        }
+        if (linear) {
+            if (residual) {
+                advanceZeros(1,taps);
+                if (residual)
+                    for (int i=0;i<taps;++i) correction+=delta[head+i]*kernel[i];
+                advanceZeros(factor-1,taps);
+            } else advanceZeros(factor,taps);
+            return finishClip(delayed+correction,limit,peaks);
+        }
         if (factor>1) residual=taps;
         for (int phase=0;phase<factor;++phase) {
             double d=0, u=0;
@@ -789,8 +832,11 @@ struct Shaper {
                 for (int i=0;i<taps;++i) correction+=delta[head+i]*kernel[i];
         }
         if (!final) return delayed+correction;
+        return finishClip(delayed+correction,limit,peaks);
+    }
+
+    static double finishClip(double y,double limit,Peaks& peaks) {
         // Enforce the sample ceiling even when decimation overshoots.
-        double y=delayed+correction;
         if (std::abs(y)>limit)
             peaks.reduction=std::max(peaks.reduction,1-limit/std::abs(y));
         return hardClip(y,limit);

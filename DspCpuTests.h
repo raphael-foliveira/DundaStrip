@@ -89,4 +89,108 @@ void testIdleFir(Check check)
         }
     }
 }
+// Unconditional reference for the final clipper. Reproduce interpolation,
+// clipping, residual writes, decimation and the output ceiling without
+// the new linear-region shortcut. Deliberately keep separate state.
+struct FullClipReference {
+    std::array<double,21> history{};
+    std::array<double,2*maxTaps> delta{};
+    int head=0;
+    double process(double x,const Settings& s,const Fir& fir,Peaks& peaks) {
+        const int factor=1<<s.os, taps=s.clipDelay*factor+1;
+        std::copy_backward(history.begin(),history.end()-1,history.end());
+        history[0]=x;
+        const double delayed=history[s.clipDelay];
+        const auto* kernel=fir.coefficients(s.os,s.clipDelay);
+        double correction=0;
+        for(int phase=0;phase<factor;++phase) {
+            double d=0;
+            if (s.clipping) {
+                double u=0;
+                for(int i=phase;i<taps;i+=factor) u+=history[i/factor]*kernel[i];
+                u*=factor;
+                d=(s.hard?hardClip(u,s.limit):softClip(u,s.limit))-u;
+                if (d!=0) peaks.reduction=std::max(peaks.reduction,std::abs(d/u));
+            }
+            head=head?head-1:taps-1;
+            delta[head]=delta[head+taps]=d;
+            if (phase==0 && s.clipping)
+                for(int i=0;i<taps;++i) correction+=delta[head+i]*kernel[i];
+        }
+        if (!s.clipping) return delayed;
+        const double y=delayed+correction;
+        if (std::abs(y)>s.limit)
+            peaks.reduction=std::max(peaks.reduction,1-s.limit/std::abs(y));
+        return hardClip(y,s.limit);
+    }
+};
+
+template<class Check>
+void testLinearClipFir(Check check) {
+    Fir fir;
+    fir.prepare();
+    for(int os:{1,2,3}) for(int delay:{shaperDelay,sharedDelay}) for(bool initialHard:{false,true}) {
+        auto v=defaults;
+        v[liveOS]=os/3.;
+        Settings s;
+        s.update(v,48000);
+        s.clipDelay=delay;
+        s.hard=initialHard;
+        Shaper stage;
+        FullClipReference reference;
+        bool drained=false,ringing=false;
+        for(int n=0;n<3600;++n) {
+            // Revisit quiet and clipped regions with input in flight.
+            // Automate the shape and ceiling; bypass briefly and reenable
+            // before the FIR tail drains.
+            const int t=n%600;
+            s.hard=t<300?initialHard:!initialHard;
+            s.limit=t<120?1.:t<240?.31:t<360?.8:.92;
+            s.clipping=t<245 || t>=253;
+            if (n<600) s.limit=1.;
+            const double x=t<50?.03*std::sin(.9*n):
+                t==50?2.3:t<120?.03*std::sin(.9*n):
+                t<240?1.5*std::sin(.7*n):
+                t<255?.02:t<300?.07*std::cos(.2*n):
+                t<360?.9*std::cos(.4*n):
+                t<430?.025: t<540?.99*s.limit*std::sin(2.11*n):0.;
+            Peaks actual{},expected{};
+            const double a=stage.process(x,s,fir,true,actual);
+            const double b=reference.process(x,s,fir,expected);
+            check(a==b && actual.reduction==expected.reduction,
+                  "linear clip shortcut matches full FIR and reduction");
+            check(stage.history==reference.history && stage.head==reference.head &&
+                  stage.delta==reference.delta,"linear clip shortcut preserves ring contents");
+            if(t==49 && stage.residual==0) drained=true;
+            if(t>50 && t<120 && stage.residual && a!=stage.history[delay]) ringing=true;
+        }
+        check(drained && ringing,"linear clip test exercises drain and nonlinear residual tail");
+        // Construct an adversarial history with all sample peaks below
+        // the hard ceiling, but signs aligned to the phase with the largest
+        // L1 gain. A simple per-sample threshold shortcut clips incorrectly.
+        const int factor=1<<os,taps=delay*factor+1;
+        const double* kernel=fir.coefficients(os,delay);
+        int phase=0;
+        double bound=0;
+        for(int q=0;q<factor;++q) {
+            double sum=0;
+            for(int i=q;i<taps;i+=factor) sum+=std::abs(kernel[i])*factor;
+            if(sum>bound){bound=sum;phase=q;}
+        }
+        stage={};
+        reference={};
+        s.clipping=s.hard=true;
+        s.limit=1.;
+        Peaks actual{},expected{};
+        for(int i=delay;i>=0;--i) {
+            const int index=i*factor+phase;
+            const double sample=.99*(index<taps && kernel[index]>=0?1.:-1.);
+            const double a=stage.process(sample,s,fir,true,actual);
+            const double b=reference.process(sample,s,fir,expected);
+            check(a==b && actual.reduction==expected.reduction,
+                  "linear clip shortcut retains intersample clipping");
+        }
+        check(expected.reduction>0,"reference clips below-ceiling input after interpolation");
+    }
+}
 } // namespace dundastrip

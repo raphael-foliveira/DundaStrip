@@ -705,6 +705,7 @@ int main()
     zeroLatencyTests();
     testCachedSettings(check);
     testIdleFir(check);
+    testLinearClipFir(check);
     testDriveModels();
     testDriveMatching();
     testCompressors();
