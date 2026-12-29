@@ -3,6 +3,42 @@
 
 namespace dundastrip {
 template<class Check>
+void testDriveResampling(Check check)
+{
+    Fir fir;
+    fir.prepare();
+    for(int os:{1,2,3}) for(int delay:{shaperDelay,sharedDelay}) {
+        const auto* kernel=fir.coefficients(os,delay);
+        const int factor=1<<os, taps=delay*factor+1;
+        double input[21]{}, phases[8]{};
+        MatchResampler ref;
+        std::array<double,2*maxTaps> wet{};
+        for(int i=0;i<2*taps;++i) {
+            wet[i]=std::cos(.39*i);
+            ref.history[i]={std::sin(.72*i),.5*wet[i]+.27};
+        }
+        for(int i=0;i<=delay;++i) input[i]=std::cos(.93*i);
+        if (os==1) drivePhases<2>(input,kernel,delay,phases);
+        if (os==2) drivePhases<4>(input,kernel,delay,phases);
+        if (os==3) drivePhases<8>(input,kernel,delay,phases);
+        for(int p=0;p<factor;++p) {
+            double sum=0;
+            for(int i=p;i<taps;i+=factor) sum+=input[i/factor]*kernel[i];
+            check(phases[p]==sum,"Drive interpolation matches scalar phase order");
+        }
+        for(int head=0;head<taps;++head) {
+            double correction=0;
+            Pair result{};
+            for(int ch=0;ch<2;++ch)
+                for(int i=0;i<taps;++i) result[ch]+=ref.history[head+i][ch]*kernel[i];
+            for(int i=0;i<taps;++i) correction+=wet[head+i]*kernel[i];
+            check(ref.decimate(wet.data()+head,head,taps,kernel)==correction &&
+                  ref.result==result,"Drive and both matching references retain exact sums");
+        }
+    }
+}
+
+template<class Check>
 void testCachedSettings(Check check)
 {
     Settings cached;
