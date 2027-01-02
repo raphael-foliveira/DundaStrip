@@ -2,7 +2,7 @@
 
 **A reorderable channel strip by DundasDSP for Windows x64 VST3 hosts.**
 
-[Download the Windows VST3](https://github.com/raphael-foliveira/DundaStrip/releases/latest) · [Installation](#installation) · [Controls](#graphic-eq) · [Build from source](#rebuild-and-verify)
+[Windows x64 VST3 v0.15.2](https://github.com/raphael-foliveira/DundaStrip/releases/download/v0.15.2/DundaStrip-0.15.2-Windows-x64.zip) · [Corresponding source with SDK](https://github.com/raphael-foliveira/DundaStrip/releases/download/v0.15.2/DundaStrip-0.15.2-Corresponding-Source.zip) · [Installation](#installation) · [Controls](#graphic-eq) · [Build from source](#rebuild-and-verify)
 
 Drag the high-pass filter, low-pass filter, gate, two EQs, Drive, and compressor into any order. Input gain stays first and the output clipper stays last. Each EQ offers a [six-band Graphic EQ](#graphic-eq) and a [four-band Console EQ](#console-eq). Drive has its own matched high shelves for frequency-selective saturation.
 
@@ -166,6 +166,8 @@ Turn on the compressor with its power button, then choose **Clean** or **FET**. 
 
 ## Updating
 
+Version 0.15.2 updates the distribution under the GNU Affero General Public License v3. The download includes the license, third-party notices and build instructions. Audio processing, controls, routing, latency, parameter IDs, automation and saved sessions are unchanged from v0.15.1. Existing projects need no adjustments.
+
 Version 0.15.1 reduces CPU use for oversampled Drive and for the output clipper when its input stays safely below clipping. At 0% Mix, Drive skips unused work while keeping the history needed when you bring the wet signal back. Audio, routing, latency, saved settings and automation are unchanged from v0.15.0. Existing sessions need no adjustments.
 
 Version 0.15.0 opens Console EQ directly on the curve. The separate knob view and view switch are gone. Select a band to use its colored controls above the graph. Drive emphasis and Gate sidechain now use compact knobs with permanent readouts. The IN and OUT VU scales read 0, 1, 2, 3 at the red end. Meter calibration, audio processing, saved settings and automation are unchanged from v0.14.1.
@@ -210,19 +212,26 @@ The original DundaStrip plug-in ID stays the same. Older 0.1 and 0.2.0 plug-in s
 
 ## Installation
 
-Download the Windows x64 ZIP from [Releases](https://github.com/raphael-foliveira/DundaStrip/releases/latest), close your DAW and extract the ZIP. Copy the complete **DundaStrip.vst3** folder into `C:\Program Files\Common Files\VST3` and start REAPER. In the FX browser search for **DundaStrip** under **VST3**. If needed, use Preferences → Plug-ins → VST → Re-scan for new or modified plug-ins. To uninstall, close the DAW and remove only the DundaStrip.vst3 folder. PeakShifter has different VST3 IDs and is unaffected.
+Download the [Windows x64 ZIP](https://github.com/raphael-foliveira/DundaStrip/releases/download/v0.15.2/DundaStrip-0.15.2-Windows-x64.zip), close your DAW and extract the ZIP. If updating, back up the existing DundaStrip.vst3 folder outside all plug-in scan paths. Copy the complete **DundaStrip.vst3** folder into `C:\Program Files\Common Files\VST3` and start REAPER. In the FX browser search for **DundaStrip** under **VST3**. If needed, use Preferences → Plug-ins → VST → Re-scan for new or modified plug-ins. To uninstall, close the DAW and remove only the DundaStrip.vst3 folder. PeakShifter has different VST3 IDs and is unaffected.
 
 ## Rebuild and verify
 
-Use CMake 3.25 or newer, Visual Studio 2022 with Desktop development with C++, and the Steinberg VST3 SDK 3.8.0 with submodules. From this directory in PowerShell run
+Download the [v0.15.2 corresponding source ZIP](https://github.com/raphael-foliveira/DundaStrip/releases/download/v0.15.2/DundaStrip-0.15.2-Corresponding-Source.zip) and extract it to a short writable path. It contains the DundaStrip source and the required parts of the Steinberg VST 3 SDK 3.8.0 build 66. Keep the `DundaStrip` and `vst3sdk` folders side by side. See [third-party notices](THIRD-PARTY-NOTICES.txt) for the pinned revisions and licenses.
+
+Use CMake 3.25 or newer, Visual Studio 2022 with Desktop development with C++ and the Windows SDK. In PowerShell, from the extracted `DundaStrip` directory, run
 
 ```powershell
-git clone --recursive --branch v3.8.0_build_66 https://github.com/steinbergmedia/vst3sdk.git vst3sdk
-cmake -S . -B build -G "Visual Studio 17 2022" -A x64 -DVST3_SDK_PATH="$PWD/vst3sdk"
+cmake -S . -B build -G "Visual Studio 17 2022" -A x64 -DBUILD_TESTING=ON
 cmake --build build --config Release --target DundaStrip DspTests EditorTests --parallel 4
 ctest --test-dir build -C Release --output-on-failure
 ```
 
+If building from a Git checkout, clone the SDK alongside this repository with `git clone --recursive --branch v3.8.0_build_66 https://github.com/steinbergmedia/vst3sdk.git ../vst3sdk` or point CMake at an existing SDK with `-DVST3_SDK_PATH="C:/path/to/vst3sdk"`.
+
 The output bundle is `build/VST3/Release/DundaStrip.vst3`. The SDK validator runs on the plug-in build. SignalPath tests the DSP and routing, including zero-latency impulses and live/offline equivalence. Editor opens the plug-in in a hidden Windows host and checks latency notifications, sample alignment, state recall and automation timing. You can also use the Ninja generator in a Visual Studio x64 developer shell with `-DCMAKE_BUILD_TYPE=Release` instead of the Visual Studio generator and architecture arguments.
 
 The VST3 wrapper, Windows editor infrastructure, biquad math, clipping curves and oversampling design draw on [DundasDSP PeakShifter](https://github.com/raphael-foliveira/PeakShifter). The SDK license accompanies the binary in Contents/Resources.
+
+## License
+
+DundaStrip is distributed under the [GNU Affero General Public License v3](LICENSE) without warranty. The [corresponding source](https://github.com/raphael-foliveira/DundaStrip/releases/download/v0.15.2/DundaStrip-0.15.2-Corresponding-Source.zip) includes the build files and SDK inputs for the Windows release.
